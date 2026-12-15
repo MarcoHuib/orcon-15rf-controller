@@ -866,7 +866,7 @@ WORKFLOWS={'heltec-v2-rx-only.yml':'fbf3af64a87be3822246c0adc17ba3cb5ec42c1ddb72
            'sign-recovery-beta4.yml':'a46ce7061ed2b9cd40d02d56c454cf12a96d89f59621f70c97452c238e47ecd3',
            'release-control.yml':'1f2e0f83792c46279bc82b5fa6bbd4d0fc97ea5ecb34ba6b2021f726bb1890bf',
            # Matter checks (pull requests): contents read, no secrets, no artifact; the placeholder identity only
-           'matter.yml':'bf4ede81add9bbe08432924a7f4c1c4b71f930870768531e11e7c8f2d499a613'}
+           'matter.yml':'a52ec0860d2e7cc6024df44dd8c7894c3cf26479d5fdfe9caeb5e29650af50c0'}
 def workflows_reviewed(files):   # files: name -> bytes (None: not a regular file) of every *.yml/*.yaml entry
     assert sorted(files)==sorted(WORKFLOWS),('workflow files differ from the reviewed list',sorted(files))
     for n,data in files.items():

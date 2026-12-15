@@ -84,6 +84,8 @@ jobs:
         run: pio pkg install -e heltec_v2_sx1276 -e heltec_v2_sx1276_control
       - name: Host tests (all suites, including the Matter rules and pages)
         run: bash test/run_host_tests.sh
+      - name: The control firmware, built as the release builds it (the Arduino toolchain's C++ standard, not the host's)
+        run: pio run -e heltec_v2_sx1276_control
 
   idf:
     name: ESP-IDF 5 Matter build (placeholder identity)
