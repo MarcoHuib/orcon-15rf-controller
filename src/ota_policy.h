@@ -56,6 +56,22 @@ const char* parseManifest(const char* json, Manifest& m);
 // 1.0.1 < 1.1.0-beta.1 < 1.1.0-beta.2 < 1.1.0. One rule for the check (fw_update.cpp judge) and every install.
 inline uint64_t releaseRank(uint32_t version, uint8_t pre) { return uint64_t(version) * 100u + (pre ? pre : 100u); }
 
+// A trial-only dry run (ota_signed.cpp, ORCON_TRIAL_ONLY) is read-only for the owner: storage it shares with the previous
+// image must not change. Reading passes, and so do logging in or out and a restart (which returns to the previous image).
+// control (the final validation trial): also the web page's RF command (RF budget in RTC memory) and HomeKit's pairing
+// window (opened by the owner, confirmed with PRG), which write no storage themselves.
+inline bool dryRunRequestAllowed(bool get, const char* uri, bool control = false) {
+    if (get) return true;
+    static const char* const ok[] = {"/api/auth/login", "/api/auth/logout", "/api/setup/restart", "/api/remote/send",
+                                     "/api/native-probe/hap-pair/open", "/api/native-probe/hap-pair/close"};
+    for (unsigned i = 0; i < sizeof(ok) / sizeof(*ok); ++i) {
+        const char* a = ok[i]; const char* b = uri ? uri : "";
+        while (*a && *a == *b) { ++a; ++b; }
+        if (!*a && !*b) return control || i < 3;
+    }
+    return false;
+}
+
 // Manifest against this device. v1: board and one-time nonce. v2: never below the own release (releaseRank), a beta
 // only when the owner allows betas ("beta-disabled"), released variants only (never the RF test image). Both: slot
 // size, variant/env/allowTx pairing.
@@ -102,6 +118,13 @@ inline bool keepAfterReset(const Scanner& s) { return ownerRecovery(s) && !s.mat
 // an image that is not confirmed returns to the previous one. lastTry: 0 before the first attempt.
 enum class Trial : uint8_t { Wait, TryConfirm, Rollback };
 Trial trialStep(uint32_t now, bool healthy, uint32_t& lastTry, uint32_t confirmAfter, uint32_t rollbackAfter);
+
+// A failed check restarts the healthy interval. The deadline is still measured from boot.
+inline bool trialHealthyFor(uint32_t now, bool healthy, uint32_t& since, uint32_t required) {
+    if (!healthy) since = 0;
+    else if (!since) since = now;
+    return since && now - since >= required;
+}
 
 // The running image's OTA state, from esp_ota_get_state_partition (IDF values: PENDING_VERIFY 1, VALID 2, UNDEFINED
 // 0xFFFFFFFF, the record boot_app0.bin writes for a USB install). Only a read that says VALID or UNDEFINED is settled;

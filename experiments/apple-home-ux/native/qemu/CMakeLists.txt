@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+foreach(component esp_hap_core esp_hap_apple_profiles esp_hap_platform hkdf-sha mu_srp)
+    list(APPEND EXTRA_COMPONENT_DIRS "$ENV{ORCON_HAP_SDK}/components/homekit/${component}")
+endforeach()
+list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../orcon_hap")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_BINARY_DIR}/dependencies.lock")
+project(orcon_hap_qemu)

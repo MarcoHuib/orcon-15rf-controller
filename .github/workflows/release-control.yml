@@ -46,6 +46,11 @@ on:
         required: false
         type: string
         default: ''
+      expected_tag:
+        description: 'Verwachte tag (optioneel, stopt de build als de versievolgorde afwijkt)'
+        required: false
+        type: string
+        default: ''
       notes:
         description: 'Korte releasenotes voor de controller (optioneel, maximaal 400 bytes)'
         required: false
@@ -135,8 +140,9 @@ jobs:
           NEWEST: ${{ needs.history.outputs.newest }}
           BETAS: ${{ needs.history.outputs.betas }}
           CANDIDATE_FROM: ${{ inputs.candidate_from }}
+          EXPECTED_TAG: ${{ inputs.expected_tag }}
         run: |
-          python3 -I tools/release_ci.py next --newest "$NEWEST" --channel "$CHANNEL" --betas="$BETAS" --candidate-from="$CANDIDATE_FROM" --notes="$NOTES" -- "$RELEASE_TYPE" >> "$GITHUB_OUTPUT"
+          python3 -I tools/release_ci.py next --newest "$NEWEST" --channel "$CHANNEL" --betas="$BETAS" --candidate-from="$CANDIDATE_FROM" --expected-tag="$EXPECTED_TAG" --notes="$NOTES" -- "$RELEASE_TYPE" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build and test
@@ -200,11 +206,10 @@ jobs:
           NUMBER: ${{ needs.prepare.outputs.number }}
           PRE: ${{ needs.prepare.outputs.pre }}
           SHA: ${{ github.sha }}
+          CANDIDATE_FROM: ${{ inputs.candidate_from }}
         run: |
           if [ "$PRE" -gt 0 ]; then
-            bash tools/fetch_idf_deps.sh
-            bash tools/build_idf.sh --release "$NUMBER" --pre "$PRE"
-            bash tools/release_matter_check.sh "$NUMBER" "$PRE" "$SHA"
+            bash tools/build_release_matter.sh "$NUMBER" "$PRE" "$SHA" "$CANDIDATE_FROM"
           fi
       - name: Check the image and prepare the signing input
         id: check

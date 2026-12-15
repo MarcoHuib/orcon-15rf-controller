@@ -1,4 +1,7 @@
 #include "tx_poc_runtime.h"
+#ifndef ORCON_TRIAL_RF_STARTS   // trial-only images: RF starts per boot (1; 2 or, final validation, 10)
+#define ORCON_TRIAL_RF_STARTS 1
+#endif
 #if ORCON_TX_POC
 #include <Arduino.h>
 #include <string.h>
@@ -74,6 +77,13 @@ public:
         // RF test image: every attempt is counted before the radio is touched, and the
         // per-boot cap fails closed in the RX task, whatever the web layer decided.
         if (starts.load(std::memory_order_acquire) >= ORCON_TX_MAX_PER_BOOT) return false;
+#endif
+#if ORCON_TRIAL_ONLY
+        // A trial-only image transmits at most ORCON_TRIAL_RF_STARTS times per boot (1; 2 for one Matter and one HomeKit
+        // send test): the owner's tests, never more after a hub's fresh retry (Codex R10-01). Here in the RX task,
+        // whatever the admission decided.
+        static_assert(ORCON_TRIAL_RF_STARTS >= 1 && ORCON_TRIAL_RF_STARTS <= 10, "a trial sends at most 10 times");
+        if (starts.load(std::memory_order_acquire) >= ORCON_TRIAL_RF_STARTS) return false;
 #endif
         // Daily-use budget: checked and counted (estimated airtime) before the radio is
         // touched, then corrected with the measured airtime. Refused = nothing on air.

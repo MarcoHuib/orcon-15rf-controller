@@ -117,6 +117,9 @@
 #ifndef ORCON_IDF5
 #define ORCON_IDF5 0
 #endif
+#ifndef ORCON_NATIVE_PROBE
+#define ORCON_NATIVE_PROBE 0
+#endif
 #ifndef ORCON_MATTER
 #define ORCON_MATTER 0
 #endif
@@ -152,7 +155,7 @@
 // Update check against this repository's official GitHub Releases, with the one-click install (fw_update.h,
 // docs/UPDATECONTROLE.md): the control image only, the only variant that is published. It reuses the signed-OTA
 // writer and the owner's web login; the RX-only rollback image keeps the manual .orconfw upload only.
-#if ORCON_TX_CONTROL && ORCON_SIGNED_OTA && ORCON_OWNER_MODEL
+#if (ORCON_TX_CONTROL || ORCON_NATIVE_PROBE) && ORCON_SIGNED_OTA && ORCON_OWNER_MODEL
 #define ORCON_UPDATE_CHECK 1
 #else
 #define ORCON_UPDATE_CHECK 0

@@ -1,0 +1,5 @@
+# M-POOL (both research branches measured -18,952 B static DRAM): CHIP's object pools on the heap. With feature "pool"
+# the CHIP patch patches/chip-bounded-heap-pool.patch keeps every pool's static capacity N (CreateObject refuses at N,
+# Capacity()/Exhausted() report N) and forces the Interaction Model's per-fabric quota check. "pool-raw" is this layer
+# alone: CHIP's own unbounded heap pools, for comparison with the earlier research measurements only.
+CONFIG_CHIP_SYSTEM_CONFIG_POOL_USE_HEAP=y

@@ -1,3 +1,6 @@
+#if ORCON_NATIVE_PROBE
+#include "integrations.h"
+#endif
 // Matter for the Orcon controller (experimental: docs/MATTER.md lists what is proven on hardware).
 //
 // * Link-time wraps (see CMakeLists.txt), so Orcon's sources stay byte-identical: setup() first starts the
@@ -99,6 +102,7 @@ QueueHandle_t g_mailbox = nullptr;     // one open request, the latest wins. No 
 // Written by the CHIP task only: queued requests, refusals (fan "off"), and requests replaced by a newer one before
 // Orcon's loop took them (still "busy" in the [mem] line, tools/memlog.py).
 std::atomic<uint32_t> g_refused = 0, g_busy = 0, g_queued = 0;
+uint32_t g_mirrored = 0;   // the loop task: FanMode set to the unit's own stand (a change from elsewhere, a refused request)
 std::atomic<bool> g_mirroring{false};   // the loop task changes the fan cluster itself (stack locked): no request
 std::atomic<int> g_lastEvent = -1;
 uint32_t g_startHeap = 0, g_afterStartHeap = 0;
@@ -306,6 +310,7 @@ void onChipEvent(const chip::DeviceLayer::ChipDeviceEvent* e, intptr_t) {
         printf("[orcon-matter] node-label %s\n", nl);
     }
     heapMonitorChipEvent(e);
+    diagChipEvent(e);   // the native probe's memory diagnostics, when it set a sink (ORCON_MMDIAG); otherwise nothing
 }
 
 bool serverReadySeen() { return g_mtr.serverReadySeen(); }
@@ -398,7 +403,7 @@ void mirror(uint32_t now) {
             const uint8_t shown = uint8_t(fan->GetFanMode());
             const uint8_t want = known ? v.fanMode : placeholderFor(shown, onNow);
             g_mirroring.store(true);   // SetFanMode tells the delegate synchronously: not a request
-            if (want != kFanKeep && shown != want) fan->SetFanMode(FanControl::FanModeEnum(want));
+            if (want != kFanKeep && shown != want) { fan->SetFanMode(FanControl::FanModeEnum(want)); ++g_mirrored; }
             // A slider write within the confirmed stand leaves FanMode unchanged in CHIP. Normalize that setting
             // as well, once admission and the RF transaction have finished. In Auto the SDK keeps settings null.
             if (known && v.fanMode != kFanAuto) {
@@ -486,11 +491,12 @@ void controlJson(Out& o) {   // for the owner's GET /api/connect (loop task, lik
     bool txBusy = false;
     const uint8_t unit = setupweb::matterUnitMode(txBusy);
     o.fmt("{\"enabled\":%s,\"last\":\"%s\",\"code\":%d,\"error\":\"%s\",\"age_s\":%lu,"
-          "\"unit_mode\":%u,\"rf_busy\":%s,\"pending\":%s,\"return_to\":\"%s\",\"queued\":%lu,\"refused\":%lu,\"replaced\":%lu}",
+          "\"unit_mode\":%u,\"rf_busy\":%s,\"pending\":%s,\"return_to\":\"%s\",\"queued\":%lu,\"refused\":%lu,\"replaced\":%lu,"
+          "\"mirrored\":%lu}",
           kControlBuild ? "true" : "false", kReqName[unsigned(g_last.req) % 7], g_last.code,
           g_last.err, (unsigned long)(g_last.ms ? (millis() - g_last.ms) / 1000 : 0),
           unsigned(unit), txBusy ? "true" : "false", g_pend.req != Req::None ? "true" : "false", g_lastStand ? g_lastStand : "",
-          (unsigned long)g_queued, (unsigned long)g_refused, (unsigned long)g_busy);
+          (unsigned long)g_queued, (unsigned long)g_refused, (unsigned long)g_busy, (unsigned long)g_mirrored);
 }
 
 esp_err_t createModel() {
@@ -644,13 +650,20 @@ extern "C" __attribute__((used)) const char orcon_matter_marker[] = "ORCON-MATTE
 // The hooks. Orcon's setup() is wrapped whole: the telemetry task (and the monitor) start before its first line.
 extern "C" void __real__Z5setupv();
 extern "C" void __wrap__Z5setupv() {
-    orcon_matter::earlyBegin();
+#if ORCON_NATIVE_PROBE
+    integration_probe::earlyBegin();
+    if (integration_probe::matterEnabled())
+#endif
+        orcon_matter::earlyBegin();
     __real__Z5setupv();
 }
 // Orcon's setup() calls net::begin(); Matter follows it, fail-soft (Orcon continues on error).
 extern "C" void __real__ZN3net5beginEv();
 extern "C" void __wrap__ZN3net5beginEv() {
     __real__ZN3net5beginEv();
+#if ORCON_NATIVE_PROBE
+    if (!integration_probe::matterEnabled()) return;
+#endif
     const esp_err_t err = orcon_matter::begin();
     if (err != ESP_OK) ESP_LOGW(TAG, "Matter not running (%s); Orcon continues", esp_err_to_name(err));
 }
@@ -658,10 +671,14 @@ extern "C" void __wrap__ZN3net5beginEv() {
 // Matter runs. Orcon's trial step (ota_signed.cpp tick) calls this after 60 s healthy; refused, it tries again, and
 // without Matter by 300 s Orcon rolls back to the previous image. Not running at all (no home network) is already
 // "unhealthy" for Orcon. Nothing else in this build confirms images (no Matter OTA requestor).
+#if !ORCON_TRIAL_ONLY   // a trial-only dry run never confirms: trial_guard.cpp defines this wrap and always refuses
 extern "C" esp_err_t __real_esp_ota_mark_app_valid_cancel_rollback(void);
 // A universal image without an activated identity (or with a damaged one, which no other image fixes) confirms like
 // any Orcon image: Matter is not expected to run there.
 extern "C" esp_err_t __wrap_esp_ota_mark_app_valid_cancel_rollback(void) {
+#if ORCON_NATIVE_PROBE
+    if (!integration_probe::matterEnabled()) return __real_esp_ota_mark_app_valid_cancel_rollback();
+#endif
     const orcon_matter::identity::State id = orcon_matter::identity::state();
     const bool matterExpected = id != orcon_matter::identity::State::Absent && id != orcon_matter::identity::State::Damaged;
     if (matterExpected && !orcon_matter::matterReady()) {
@@ -671,12 +688,16 @@ extern "C" esp_err_t __wrap_esp_ota_mark_app_valid_cancel_rollback(void) {
     }
     return __real_esp_ota_mark_app_valid_cancel_rollback();
 }
+#endif
 // Orcon's loop() calls net::loop() every pass (main.cpp:112). A board that came up before its router (Orcon's AP
 // fallback, then apRecovery) starts Matter here, in the same loop task as at boot, once Orcon is back on the home
 // network. Only the "no network" case waits; any other start error stays final (state failed, no retry loop).
 extern "C" void __real__ZN3net4loopEv();
 extern "C" void __wrap__ZN3net4loopEv() {
     __real__ZN3net4loopEv();
+#if ORCON_NATIVE_PROBE
+    if (!integration_probe::matterEnabled()) return;
+#endif
     orcon_matter::serviceControl(millis());   // Matter requests to Orcon's admission, the unit's state back
     orcon_matter::activationService();        // the owner's activation: restart into Matter once it is made
     static uint32_t last = 0;

@@ -105,8 +105,10 @@ def analyse(elf, env, bindir):
     # orcon_matter_heapmon.cpp): the same one path, one link longer.
     RF_PATH = {'radio::sx1276::txBegin(unsigned char const*, unsigned int)', 'txpoc::Sx1276Backend::start(unsigned int)'}
     if env == 'heltec_v2_matter':
-        RF_PATH = {'radio::sx1276::txBegin(unsigned char const*, unsigned int)', 'txpoc::Sx1276Backend::start(unsigned long)',
-                   '__wrap__ZN5radio6sx12767txBeginEPKhj'}
+        RF_PATH = {'radio::sx1276::txBegin(unsigned char const*, unsigned int)', 'txpoc::Sx1276Backend::start(unsigned long)'}
+        # The wrapper exists only with CONFIG_ORCON_MATTER_HEAPMON (the integration candidates build without it): when
+        # linked it must be on the one path, else the path is the same without it.
+        if '__wrap__ZN5radio6sx12767txBeginEPKhj' in names: RF_PATH.add('__wrap__ZN5radio6sx12767txBeginEPKhj')
     RF_ENVS = ('heltec_v2_sx1276_rftest', 'heltec_v2_sx1276_control', 'heltec_v2_matter')
     allowed = RF_PATH if env in RF_ENVS else set()
     problems = [f'non-RadioLib function reaches transmit: {n}' for n in outside if n not in allowed]

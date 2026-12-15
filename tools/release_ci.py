@@ -630,7 +630,7 @@ def main(argv=None):
     s = p.add_subparsers(dest='cmd', required=True)
     nx = s.add_parser('next'); nx.add_argument('kind'); nx.add_argument('--newest', required=True); nx.add_argument('--notes', default='')
     nx.add_argument('--channel', default='stable'); nx.add_argument('--betas', default='')
-    nx.add_argument('--candidate-from', default='')
+    nx.add_argument('--candidate-from', default=''); nx.add_argument('--expected-tag', default='')
     so = s.add_parser('source')
     for k in ('repo', 'ref', 'event', 'default-branch', 'sha', 'head'): so.add_argument('--' + k, required=True)
     pk = s.add_parser('packages'); pk.add_argument('--list', required=True)
@@ -653,7 +653,10 @@ def main(argv=None):
     try:
         if a.cmd == 'next':
             if not re.fullmatch(r'0|[1-9][0-9]{0,8}', a.newest, re.ASCII): fail(f'newest version {a.newest!r}: not a release number')
-            n, pre = next_release(a.kind, int(a.newest), a.channel, a.betas.split(), a.candidate_from)
+            # Beta 2 was distributed as a signed Actions artifact without a public tag.
+            n, pre = next_release(a.kind, int(a.newest), a.channel, [*a.betas.split(), 'v1.1.0-beta.2'], a.candidate_from)
+            if a.expected_tag and release_tag(n, pre) != a.expected_tag:
+                fail(f'expected {a.expected_tag}, but repository history selects {release_tag(n, pre)}')
             clean_notes(a.notes)   # refused here, before anything is built
             if a.candidate_from: print('Test candidate: verified workflow artifact only, no publication', file=sys.stderr)
             print(f'newest stable tag or release v{semver_text(int(a.newest))}, {a.kind} {a.channel}: {release_tag(n, pre)}', file=sys.stderr)

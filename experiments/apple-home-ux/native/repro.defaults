@@ -1,0 +1,4 @@
+# Byte-identical rebuilds of the Combined and candidate profiles: no build date/time or host paths in the image
+# (release/candidate.py and release/alpha2.py build twice and compare; build.sh sets SOURCE_DATE_EPOCH to the commit time).
+CONFIG_APP_REPRODUCIBLE_BUILD=y
+CONFIG_APP_COMPILE_TIME_DATE=n

@@ -1,0 +1,2 @@
+# Measurement build only: per-task attribution of internal-heap lows (combined.h). Never in firmware.
+CONFIG_HEAP_USE_HOOKS=y

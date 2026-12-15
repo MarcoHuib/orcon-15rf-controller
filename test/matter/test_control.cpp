@@ -74,12 +74,14 @@ int main() {
     CHECK(!transientRefusal(429, "tx-budget") && !transientRefusal(409, "update-busy") && !transientRefusal(409, "profile-required"));
     CHECK(!transientRefusal(403, "identity-conflict") && !transientRefusal(409, nullptr) && !transientRefusal(500, "too-fast"));
 
-    // Pending: the latest request wins, transient refusals retry every 500 ms for at most 10 s, others end at once.
+    // Pending: the latest request wins once the slider settled (kSettleMs without a newer one), transient refusals
+    // retry every 500 ms for at most 10 s, others end at once.
     Pending p;
     CHECK(!p.due(0));
     p.take(Req::Low, 1000);
-    p.take(Req::High, 1100);   // the slider moved on before the loop ran: High replaces Low
-    CHECK(p.req == Req::High && p.due(1100));
+    CHECK(!p.due(1999));       // the slider may still move: stand 1 must not go on air yet (dts15, 13-12)
+    p.take(Req::High, 1100);   // the slider moved on: High replaces Low and the wait starts again
+    CHECK(p.req == Req::High && !p.due(2099) && p.due(2100));
     CHECK(p.retryAfter(409, "session-busy", 1100) && p.req == Req::High && !p.due(1599) && p.due(1600));
     CHECK(p.retryAfter(429, "too-fast", 1600) && p.due(2100));
     CHECK(!p.retryAfter(202, "", 2100) && p.req == Req::None && !p.due(5000));   // admitted: done

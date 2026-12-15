@@ -1,0 +1,3 @@
+# Memory diagnostics (experiments/apple-home-ux/native/mmdiag.cpp): per-core CPU load from the idle tasks' run time.
+# Costs a run-time counter per task and an esp_timer read per context switch, the same in every compared variant.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

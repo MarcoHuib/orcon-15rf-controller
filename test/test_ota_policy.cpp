@@ -2,6 +2,7 @@
 #include "ota_policy.h"
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 using namespace otap;
@@ -209,7 +210,38 @@ int main() {
       for (uint32_t t = 297500; t <= 310000 && !rolled; t += 1500) { const Trial d = trialStep(t, true, last, C, R); tries += d == Trial::TryConfirm; rolled = d == Trial::Rollback && t >= R && t < R + 1500; }
       CHECK(rolled && tries == 2, "trial: slow passes with due attempts still roll back at the first pass past 300 s");
       last = 0;
-      CHECK(trialStep(4000000000u, false, last, C, R) == Trial::Rollback, "trial: never confirmed: rollback whatever the clock"); }
+      CHECK(trialStep(4000000000u, false, last, C, R) == Trial::Rollback, "trial: never confirmed: rollback whatever the clock");
+      // A held trial (POST /api/ota/hold, or a trial-only dry run from boot on: ota_signed.cpp g_hold) is never healthy.
+      bool tried = false, waited = true; last = 0;
+      for (uint32_t t = 0; t < R; t += 100) { const Trial d = trialStep(t, false, last, C, R); tried |= d == Trial::TryConfirm; waited &= d == Trial::Wait; }
+      CHECK(!tried && waited && trialStep(R, false, last, C, R) == Trial::Rollback, "trial: held from boot: no attempt in 300 s, then rollback"); }
+    { uint32_t since = 0, last = 0;
+      CHECK(!trialHealthyFor(55000, true, since, 60000), "trial: late readiness starts a fresh interval");
+      CHECK(!trialHealthyFor(114999, true, since, 60000), "trial: one millisecond short of sustained health");
+      CHECK(!trialHealthyFor(115000, false, since, 60000) && since == 0, "trial: failed check clears the interval");
+      CHECK(!trialHealthyFor(116000, true, since, 60000), "trial: recovery starts a new interval");
+      CHECK(trialHealthyFor(176000, true, since, 60000), "trial: full healthy interval completed");
+      CHECK(trialStep(300000, true, last, 60000, 300000) == Trial::Rollback, "trial: deadline wins even after sustained health"); }
+    // ---- trial-only dry run: read-only for the owner (ota_signed.cpp middleware) ----
+    CHECK(dryRunRequestAllowed(true, "/api/profiles") && dryRunRequestAllowed(true, "/api/connect"), "dry run: every GET passes");
+    CHECK(dryRunRequestAllowed(false, "/api/auth/login") && dryRunRequestAllowed(false, "/api/auth/logout") && dryRunRequestAllowed(false, "/api/setup/restart"),
+          "dry run: login, logout and restart (back to the previous image) pass");
+    { bool none = true;
+      for (const char* u : std::initializer_list<const char*>{"/api/profiles/delete", "/api/profiles/save", "/api/wifi", "/api/setup/wifi/forget", "/api/auth/password",
+                            "/api/connect/remove", "/api/connect/window", "/api/connect/activate", "/api/native-probe", "/api/native-probe/hap-reset",
+                            "/api/provision/key", "/api/update/channel", "/api/ota/begin", "/api/siri/key", "/api/oled", "/api/auth/login/x",
+                            "/api/auth/logi", "", nullptr})
+          none = none && !dryRunRequestAllowed(false, u);
+      CHECK(none, "dry run: every other request is refused (profiles, Wi-Fi, password, Matter fabrics, HomeKit, keys, updates)"); }
+    CHECK(!dryRunRequestAllowed(false, "/api/remote/send"), "dry run: the web RF command is refused by default");
+    CHECK(dryRunRequestAllowed(false, "/api/remote/send", true) && !dryRunRequestAllowed(false, "/api/remote/sendx", true) &&
+          !dryRunRequestAllowed(false, "/api/profiles/save", true) && dryRunRequestAllowed(false, "/api/auth/login", true) &&
+          dryRunRequestAllowed(false, "/api/native-probe/hap-pair/open", true) && dryRunRequestAllowed(false, "/api/native-probe/hap-pair/close", true) &&
+          !dryRunRequestAllowed(false, "/api/native-probe/hap-reset", true) && !dryRunRequestAllowed(false, "/api/native-probe/hap-setup", true) &&
+          !dryRunRequestAllowed(false, "/api/native-probe", true),
+          "final validation trial: only the web RF command and HomeKit's pairing window pass in addition (no storage write)");
+    CHECK(!dryRunRequestAllowed(false, "/api/native-probe/hap-pair/open") && !dryRunRequestAllowed(false, "/api/native-probe/hap-pair/close"),
+          "dry run: HomeKit's pairing window is refused by default");
     // ---- the running image's OTA state (Codex legacy r6): only a positive VALID/UNDEFINED read opens the writer ----
     CHECK(runState(true, 2) == RunState::Settled && runState(true, 0xFFFFFFFFu) == RunState::Settled, "state: VALID and UNDEFINED (boot_app0) are settled");
     CHECK(runState(true, 1) == RunState::Trial, "state: PENDING_VERIFY is a trial");

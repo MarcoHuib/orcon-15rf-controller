@@ -314,6 +314,7 @@ static ProfileMemory profileMemory;
 static int unreadableScenario() {
     printf("Provisioning scenario: unfinished installation, stored password unreadable\n");
     g_apModeFake = true; g_apOnly = true; g_viaAp = true;
+    CHECK(!setupweb::ownerWebReady(), "unreadable password cannot satisfy web readiness");
     CHECK(call("GET", "/api/setup/state", "", nullptr) == 200 && J["auth"]["password_set"] == true && J["setup"]["state"] == "setup",
           "an unreadable password still counts as set");
     CHECK(call("POST", "/api/provision/password", "{\"password\":\"overname-poging\"}", nullptr) == 403 && err("password-already-set") &&
@@ -542,6 +543,7 @@ int main() {
 
 #if ORCON_WEB_AUTH
     // ---- web login: no default password, sessions + CSRF, throttling ---------------------------------
+    CHECK(!setupweb::ownerWebReady(), "missing password cannot satisfy web readiness");
     CHECK(call("GET", "/api/setup/state", "", nullptr) == 200 && J["auth"]["logged_in"] == false && J["auth"]["password_set"] == false &&
           !J["token"].is<const char*>() && J["profiles"].isNull() && J["unit"].isNull() && J["caps"].isNull(),
           "no session: the state only says how to log in (no token, profiles, unit or caps)");
@@ -568,6 +570,7 @@ int main() {
     { webauth::Cred c; CHECK(webauth::makeCred("geheim-wachtwoord", authstore::kdf, authstore::random, c), "a password record as the wizard writes it");
       g_store = c; g_storeSet = true; }
     setupweb::begin(srv);
+    CHECK(setupweb::ownerWebReady(), "a readable password satisfies web readiness before login");
     CHECK(call("POST", "/api/auth/login", "{\"password\":\"geheim-wachtwoord\"}", nullptr) == 200 && J["ok"] == true && !g_cookie.empty(),
           "the stored password logs in");
     g_csrf = J["token"] | ""; TOKEN = g_csrf.c_str();

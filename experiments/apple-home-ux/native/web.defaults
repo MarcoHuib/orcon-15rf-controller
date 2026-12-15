@@ -1,0 +1,8 @@
+# The owner web server (Arduino WebServer) always answers "Connection: close" and closes first, so lwIP
+# keeps that client 4-tuple in TIME_WAIT for 2 x MSL. In TIME_WAIT lwIP answers a new SYN with an ACK of
+# the old connection and ignores the client's RST (no RFC 6191 reuse): a client that reuses its source
+# port stalls until TIME_WAIT ends (QEMU capture and soak in PRODUCTION-BLOCKERS.md). Research builds only;
+# beta 2 is unchanged.
+# Owner decision 2026-12-05 (RUNTIME-HARDENING-2.md, chapter 5): MSL 5000, TIME_WAIT 10 s, for research builds and
+# the future physical test candidate. Production idf/config keeps the ESP-IDF default.
+CONFIG_LWIP_TCP_MSL=5000

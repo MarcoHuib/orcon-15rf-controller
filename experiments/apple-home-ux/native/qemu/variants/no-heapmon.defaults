@@ -1,0 +1,3 @@
+# Memory candidate M2 (measured alone): no 20 ms heap monitor in Combined. The telemetry task keeps its
+# [mem] line on a 3 KB stack; the owner status route keeps heap, minimum, largest block and stacks.
+# CONFIG_ORCON_MATTER_HEAPMON is not set

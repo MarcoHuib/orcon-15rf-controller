@@ -1,0 +1,2 @@
+# Memory candidate M1 (measured alone): HAP HTTPD stack 12,288 -> 9,216 B. Soak watermark left 5,900 B free.
+CONFIG_HAP_HTTP_STACK_SIZE=9216

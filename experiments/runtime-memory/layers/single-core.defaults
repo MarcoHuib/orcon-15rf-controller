@@ -1,0 +1,8 @@
+# M-SC (CLAUDE-RUNTIME-MEMORY.md): one core. IDF 5.5.5 offers the next three only in single-core mode on ESP32:
+# RTC fast memory as byte-addressable heap, IRAM as 8-bit memory (LoadStoreError emulation) and the APP CPU's cache
+# bank as extra IRAM. Arduino's loopTask then yields every 2 s (yieldIfNecessary) so IDLE0 keeps feeding the TWDT.
+CONFIG_FREERTOS_UNICORE=y
+CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=y
+CONFIG_ESP32_IRAM_AS_8BIT_ACCESSIBLE_MEMORY=y
+# M-TLS-IRAM (IRAM-first mbedTLS) is its own layer, tls-iram.defaults: it slows crypto (QEMU 1.5-2.4x) and the
+# combination candidate does not need it (MEMORY-BUDGET.md 4).

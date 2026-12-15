@@ -169,13 +169,18 @@ def write_bundle(path, manifest, sig, firmware):
 IDF_ENV = 'heltec_v2_sx1276_control'   # every ESP-IDF image is a control build (idf/main/CMakeLists.txt) ...
 MATTER_ENV = 'heltec_v2_matter'         # ... and one with this marker the control firmware with Matter (src/ota_policy.h)
 MATTER_MARKER = b'ORCON-MATTER-FIRMWARE v1\0'
+RX_ENV = 'heltec_v2_sx1276'             # ... and a native probe (Matter + HomeKit, no transmit path) installs only as rx-only:
+# the image rules of src/ota_policy.cpp checkImage for that variant (receiver and banner, none of the transmit markers).
+RX_ONLY_MARKERS = {b'SX1276 direct RX (TX disabled)': True, b'RX-ONLY TEST FIRMWARE': True, b'txpoc packet TX': False,
+                   b'RF TEST: max ': False, b'tx-poc-dryrun': False}
 MAC_RE = r'([0-9a-f]{2}:){5}[0-9a-f]{2}'
 
 
 def idf_image(img, wt, run=subprocess.run):
     """(commit, version, env) of an ESP-IDF image, refused unless it is an intact ESP32 app image that tools/build_idf.sh
     built from the worktree's clean HEAD. The board then reports that commit as its firmware. The env follows the image:
-    with the Matter marker it is the control firmware with Matter (variant control-matter), else plain control."""
+    with the Matter marker it is the control firmware with Matter (variant control-matter), else plain control. A native
+    probe (experiments/apple-home-ux/native/build.sh, "-native-probe") is rx-only or refused."""
     data = Path(img).read_bytes()
     if len(data) < 0x200 or data[0] != 0xE9 or data[12:14] != b'\0\0': raise SystemExit(f'{img}: not an ESP32 app image')
     if data[23] != 1 or hashlib.sha256(data[:-32]).digest() != data[-32:]: raise SystemExit(f'{img}: damaged (its SHA-256 does not match)')
@@ -183,10 +188,16 @@ def idf_image(img, wt, run=subprocess.run):
     ver = data[48:80].split(b'\0', 1)[0].decode('ascii', 'replace')   # esp_app_desc_t.version = PROJECT_VER
     git = lambda *a: run(['git', '-C', str(wt), *a], capture_output=True, text=True, check=True).stdout.strip()
     head = git('rev-parse', 'HEAD')
-    if git('status', '--porcelain', '--', 'src', 'idf'): raise SystemExit(f'{wt}: uncommitted changes in src/ or idf/; commit them and rebuild')
-    if ver not in (f'matter-dev-{head[:7]}', f'idf5-dev-{head[:7]}'):
+    native = ver == f'matter-dev-{head[:7]}-native-probe'
+    if git('status', '--porcelain', '--', 'src', 'idf', *(['experiments'] if native else [])):
+        raise SystemExit(f'{wt}: uncommitted changes in src/, idf/' + (' or experiments/' if native else '') + '; commit them and rebuild')
+    if ver not in (f'matter-dev-{head[:7]}', f'idf5-dev-{head[:7]}') and not native:
         raise SystemExit(f'{img}: built as "{ver}", not from {wt} at {head[:7]}: rebuild it there with tools/build_idf.sh')
     if head.encode() not in data: raise SystemExit(f'{img}: commit {head} is not in the image (the board would refuse it)')
+    if native:
+        wrong = [m.decode() for m, want in RX_ONLY_MARKERS.items() if (m in data) != want]
+        if wrong: raise SystemExit(f'{img}: a native probe installs only as rx-only, and this image is not ({", ".join(wrong)})')
+        return head, ver, RX_ENV
     return head, ver, MATTER_ENV if MATTER_MARKER in data else IDF_ENV
 
 
@@ -298,7 +309,7 @@ def cmd_ota_install(args):
     if args.image: env, wt = IDF_ENV, Path(args.worktree or REPO).resolve()
     elif args.worktree and args.env: env, wt = args.env, Path(args.worktree).resolve()
     else: raise SystemExit('ota-install needs --worktree DIR --env ENV (a PlatformIO package) or --image FILE (ESP-IDF)')
-    rf_gate(env, args.tx_ack)
+    if not args.image: rf_gate(env, args.tx_ack)   # an ESP-IDF image: once the image says what it is (below)
     if not args.yes and not args.dry_run: raise SystemExit('refusing without --yes (explicit approval for this update)')
     if args.image:
         firmware = Path(args.image)
@@ -306,6 +317,7 @@ def cmd_ota_install(args):
         if args.legacy_control and env == MATTER_ENV:   # that board refuses control-matter: once, as control
             env = IDF_ENV
             print('--legacy-control: signed as variant control for a board from before control-matter')
+        rf_gate(env, args.tx_ack)   # before any key, password or network use, as for a PlatformIO package
         print(f'ESP-IDF image {firmware.name}: {ver} ({ENV_VARIANT[env][0]}), built from {wt.name} at {commit[:12]}, '
               f'{firmware.stat().st_size} B, intact')
     else:
@@ -447,8 +459,10 @@ def board_view(h, hdr, get=http):
     """The same fields from the board: /api/state (open) plus /api/netcfg and /api/profiles (logged in)."""
     (s1, st), (s2, net), (s3, prof) = get(h, '/api/state'), get(h, '/api/netcfg', headers=hdr), get(h, '/api/profiles', headers=hdr)
     if (s1, s2, s3) != (200, 200, 200): raise SystemExit(f'the board refused a read (HTTP {s1}/{s2}/{s3})')
+    items = prof.get('items')   # absent or not a list of objects: unread (None), never an empty list (Codex R6-02)
     return {'own': st.get('us_id'), 'unit': st.get('fan_id'), 'oled': st.get('oled_mode'), 'ssid': net.get('ssid'),
-            'active': prof.get('active'), 'profiles': [{k: p.get(k) for k in ('id', 'name', 'remote', 'unit')} for p in prof.get('items', [])]}
+            'active': prof.get('active'), 'profiles': [{k: p.get(k) for k in ('id', 'name', 'remote', 'unit')} for p in items]
+            if isinstance(items, list) and all(isinstance(p, dict) for p in items) else None}
 
 
 BACKUP_FIELDS = (('own', 'eigen RF-ID'), ('unit', 'unit-ID'), ('profiles', 'profielen: aantal, namen, afstandsbediening en unit'),

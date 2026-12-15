@@ -1,0 +1,83 @@
+diff --git a/config/esp32/components/chip/CMakeLists.txt b/config/esp32/components/chip/CMakeLists.txt
+index d43841be..e7cef807 100644
+--- a/config/esp32/components/chip/CMakeLists.txt
++++ b/config/esp32/components/chip/CMakeLists.txt
+@@ -96,6 +96,12 @@ endif()
+ if (CONFIG_CHIP_CONFIG_IM_PRETTY_PRINT)
+     chip_gn_arg_bool("enable_im_pretty_print" "true")
+ endif()
++# Orcon (MATTER-MEMORY-INTEGRATION.md, feature "pool"): with the object pools on the heap the Interaction Model
++# keeps its per-fabric quotas and evictions (the spec 8.5.1 minimums) instead of serving reads and subscriptions
++# until the heap runs out.
++if (CONFIG_CHIP_SYSTEM_CONFIG_POOL_USE_HEAP)
++    chip_gn_arg_bool("chip_im_force_fabric_quota_check" "true")
++endif()
+ 
+ # Config the chip log level by IDF menuconfig
+ if (CONFIG_CHIP_LOG_DEFAULT_LEVEL GREATER_EQUAL 1)
+diff --git a/src/app/InteractionModelEngine.cpp b/src/app/InteractionModelEngine.cpp
+index 1b767126..74bd599f 100644
+--- a/src/app/InteractionModelEngine.cpp
++++ b/src/app/InteractionModelEngine.cpp
+@@ -2076,7 +2076,9 @@ bool InteractionModelEngine::HasActiveRead()
+ 
+ uint16_t InteractionModelEngine::GetMinGuaranteedSubscriptionsPerFabric() const
+ {
+-#if CHIP_SYSTEM_CONFIG_POOL_USE_HEAP
++    // Orcon (Codex R1-03): with bounded heap pools and the quota check the guarantee is the static one; this value is
++    // what Basic Information CapabilityMinima advertises to every administrator.
++#if CHIP_SYSTEM_CONFIG_POOL_USE_HEAP && !CHIP_CONFIG_IM_FORCE_FABRIC_QUOTA_CHECK
+     return kMaxNumSubscriptionsPerFabric;
+ #else
+     return static_cast<uint16_t>(std::min(GetReadHandlerPoolCapacityForSubscriptions() / GetConfigMaxFabrics(),
+diff --git a/src/app/InteractionModelEngine.h b/src/app/InteractionModelEngine.h
+index cea019a0..9bb55e93 100644
+--- a/src/app/InteractionModelEngine.h
++++ b/src/app/InteractionModelEngine.h
+@@ -674,7 +674,7 @@ private:
+     static constexpr size_t kReservedHandlersForReads = kMinSupportedReadRequestsPerFabric * (CHIP_CONFIG_MAX_FABRICS);
+     static constexpr size_t kReservedPathsForReads    = kMinSupportedPathsPerReadRequest * kReservedHandlersForReads;
+ 
+-#if !CHIP_SYSTEM_CONFIG_POOL_USE_HEAP
++#if !CHIP_SYSTEM_CONFIG_POOL_USE_HEAP || CHIP_CONFIG_IM_FORCE_FABRIC_QUOTA_CHECK   // Orcon: the bounded pools keep them
+     static_assert(CHIP_IM_SERVER_MAX_NUM_PATH_GROUPS_FOR_SUBSCRIPTIONS >=
+                       CHIP_CONFIG_MAX_FABRICS * (kMinSupportedPathsPerSubscription * kMinSupportedSubscriptionsPerFabric),
+                   "CHIP_IM_SERVER_MAX_NUM_PATH_GROUPS_FOR_SUBSCRIPTIONS is too small to match the requirements of spec 8.5.1");
+diff --git a/src/lib/support/Pool.h b/src/lib/support/Pool.h
+index 035dd8f4..dec781d8 100644
+--- a/src/lib/support/Pool.h
++++ b/src/lib/support/Pool.h
+@@ -506,6 +506,8 @@ public:
+                 IncreaseUsage();
+                 return object;
+             }
++            // Orcon (Codex R1-02): without its list node the object could never be found, released or counted.
++            Platform::Delete(object);
+         }
+         return nullptr;
+     }
+@@ -654,9 +656,24 @@ struct ObjectPoolIterator<T, ObjectPoolMem::kHeap>
+     using Type = typename HeapObjectPool<T>::ActiveObjectIterator;
+ };
+ 
++// Orcon (MATTER-MEMORY-INTEGRATION.md, feature "pool"): a heap pool keeps the capacity N of its static counterpart.
++// Objects take memory only while they exist; CreateObject() refuses at N as BitMapObjectPool does, and Capacity() and
++// Exhausted() report N, so every caller that refuses or evicts at capacity keeps its behaviour. N == 0: unbounded.
+ template <typename T, size_t N>
+ class ObjectPool<T, N, ObjectPoolMem::kHeap> : public HeapObjectPool<T>
+ {
++public:
++    template <typename... Args>
++    T * CreateObject(Args &&... args)
++    {
++        if (N != 0 && this->Allocated() >= N)
++        {
++            return nullptr;
++        }
++        return HeapObjectPool<T>::CreateObject(std::forward<Args>(args)...);
++    }
++    size_t Capacity() const { return N == 0 ? SIZE_MAX : N; }
++    bool Exhausted() const { return N != 0 && this->Allocated() >= N; }
+ };
+ #endif // CHIP_SYSTEM_CONFIG_POOL_USE_HEAP
+ 

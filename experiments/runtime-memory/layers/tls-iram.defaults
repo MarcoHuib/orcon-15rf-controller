@@ -1,0 +1,3 @@
+# M-TLS-IRAM (CLAUDE-RUNTIME-MEMORY.md): mbedTLS allocates through rtmem/rtmem_alloc.c (IRAM first, DRAM as fallback).
+# Only on top of single-core.defaults (IRAM as 8-bit memory). Crypto in QEMU 1.5-2.4x slower: measure before using it.
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y

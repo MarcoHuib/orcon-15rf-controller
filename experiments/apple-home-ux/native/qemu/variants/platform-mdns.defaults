@@ -1,0 +1,4 @@
+# Memory candidate M3 (measured on top of M1 + M2): one mDNS responder. CHIP advertises through the ESP-IDF mDNS
+# that HAP and Orcon already use, instead of its own minimal mDNS on the shared UDP 5353 (two responders that
+# each parse every multicast mDNS packet).
+CONFIG_USE_MINIMAL_MDNS=n

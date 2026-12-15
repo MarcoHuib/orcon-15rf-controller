@@ -38,6 +38,7 @@ run frames   -I src test/test_frames.cpp src/ramses_codec.cpp src/orcon_frames.c
 run rx       -I src test/test_rx.cpp src/rx_stream.cpp src/ramses_codec.cpp
 run log      -I src -I test/shim test/test_log.cpp src/ramses_codec.cpp src/orcon_frames.cpp src/orcon_log.cpp
 run orcon_rx -DRX_ONLY=1 -I src -I test/shim test/test_orcon.cpp $ORCON
+run admin_json -I experiments/apple-home-ux/native/orcon_admin experiments/apple-home-ux/native/orcon_admin/test_admin_json.cpp
 run orcon_v3 -DRX_ONLY=0 -I src -I test/shim test/test_orcon.cpp $ORCON
 run rxpipe   -pthread -I src test/test_rxpipe.cpp src/rx_stream.cpp src/ramses_codec.cpp
 run oled     -I src test/test_oled_power.cpp
@@ -46,6 +47,7 @@ run tx_budget -Wall -Wextra -Werror -I src test/test_tx_budget.cpp src/tx_budget
 run profiles -Wall -Wextra -Werror -I src test/test_remote_profiles.cpp src/remote_profiles.cpp src/setup_flow.cpp
 run setup    -Wall -Wextra -Werror -I src test/test_setup.cpp src/setup_flow.cpp
 run rf_console -Wall -Wextra -Werror -I src test/test_rf_console.cpp src/rf_console.cpp src/ramses_codec.cpp
+run cmd_log -Wall -Wextra -Werror -I src test/test_cmd_log.cpp
 # Setup wizard HTTP glue: the real setup_web.cpp behind a fake WebServer, RX-only, TX and
 # web-control (txpoc layer). Needs the pinned ArduinoJson that `pio run -e heltec_v2_sx1276` fetches.
 AJ=.pio/libdeps/heltec_v2_sx1276/ArduinoJson/src
@@ -74,6 +76,8 @@ if [ -d "$AJ" ]; then
     run setup_web_webctl_rf -DRADIO_SX1276=1 -DRX_ONLY=1 -DBOARD_HELTEC_V2=1 -DORCON_TX_POC=1 -DORCON_WEB_CONTROL=1 -DORCON_TX_RF_ENABLE=1 $WEB src/tx_poc.cpp
     run setup_web_rftest -DRADIO_SX1276=1 -DRX_ONLY=1 -DBOARD_HELTEC_V2=1 -DORCON_TX_POC=1 -DORCON_WEB_CONTROL=1 -DORCON_TX_RF_ENABLE=1 -DORCON_TX_MAX_PER_BOOT=50 -DORCON_TX_PAIR=1 $WEB src/tx_poc.cpp
     run setup_web_control -DRADIO_SX1276=1 -DRX_ONLY=1 -DBOARD_HELTEC_V2=1 -DORCON_TX_POC=1 -DORCON_WEB_CONTROL=1 -DORCON_TX_RF_ENABLE=1 -DORCON_TX_PAIR=1 -DORCON_TX_CONTROL=1 $WEB src/tx_poc.cpp
+    # beta 3's native image: the same control routes plus the command log (GET /api/remote/log)
+    run setup_web_native -DRADIO_SX1276=1 -DRX_ONLY=1 -DBOARD_HELTEC_V2=1 -DORCON_TX_POC=1 -DORCON_WEB_CONTROL=1 -DORCON_TX_RF_ENABLE=1 -DORCON_TX_PAIR=1 -DORCON_TX_CONTROL=1 -DORCON_NATIVE_PROBE=1 $WEB src/tx_poc.cpp
     # A new device end to end (wizard, key, recovery, refusals): the control image and the RX-only rollback image.
     run setup_web_provision -DPROVISION_SCENARIO=1 -DRADIO_SX1276=1 -DRX_ONLY=1 -DBOARD_HELTEC_V2=1 -DORCON_TX_POC=1 -DORCON_WEB_CONTROL=1 -DORCON_TX_RF_ENABLE=1 -DORCON_TX_PAIR=1 -DORCON_TX_CONTROL=1 $WEB src/tx_poc.cpp
     run setup_web_provision_rx -DPROVISION_SCENARIO=1 -DRADIO_SX1276=1 -DRX_ONLY=1 -DBOARD_HELTEC_V2=1 $WEB
@@ -98,6 +102,8 @@ run matter_state       -Wall -Wextra -Werror -I $MI test/matter/test_state.cpp
 run matter_nvs         -Wall -Wextra -Werror -I $MI test/matter/test_nvs_check.cpp
 run matter_history     -Wall -Wextra -Werror -I $MI test/matter/test_history.cpp
 run matter_out         -Wall -Wextra -Werror -I $MI test/matter/test_out.cpp
+run mdns_host -Wall -Wextra -Werror -I test/shim_mdns -I experiments/apple-home-ux/native/orcon_hap test/test_mdns_host.cpp \
+    experiments/apple-home-ux/native/orcon_hap/mdns_host.cpp
 if [ -d "$AJ" ]; then
     run matter_update_boot -Wall -Wextra -Werror -I src -I $AJ test/matter/test_update_boot.cpp
     run matter_channels    -Wall -Wextra -Werror -I src -I $AJ test/matter/test_channels.cpp src/ota_policy.cpp src/fw_update.cpp

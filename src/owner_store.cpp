@@ -8,6 +8,9 @@
 #include <Preferences.h>
 #include <esp_core_dump.h>
 #include <esp_image_format.h>
+#ifndef ORCON_TRIAL_ONLY
+#define ORCON_TRIAL_ONLY 0
+#endif
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_system.h>
@@ -185,6 +188,31 @@ bool registerKey(const uint8_t q[65]) {
     return ok;
 }
 
+#if ORCON_NATIVE_PROBE
+bool hapOwnerBinding(uint8_t digest[32], bool create) {
+    uint8_t input[65 + 32];
+    if (g_state != provision::State::Done || !ownerKey(input)) return false;
+    nvs_handle_t handle;
+    if (nvs_open(NS, create ? NVS_READWRITE : NVS_READONLY, &handle) != ESP_OK) return false;
+    constexpr char key[] = "hapEnrollment";
+    constexpr size_t nonceSize = 32;
+    uint8_t* const nonce = input + 65;
+    size_t size = nonceSize;
+    esp_err_t result = nvs_get_blob(handle, key, nonce, &size);
+    if (result == ESP_ERR_NVS_NOT_FOUND && create) {
+        esp_fill_random(nonce, nonceSize);
+        result = nvs_set_blob(handle, key, nonce, nonceSize);
+        if (result == ESP_OK) result = nvs_commit(handle);
+        size = nonceSize;
+        if (result == ESP_OK) result = nvs_get_blob(handle, key, nonce, &size);
+    }
+    nvs_close(handle);
+    const bool ok = result == ESP_OK && size == nonceSize && mbedtls_sha256_ret(input, sizeof(input), digest, 0) == 0;
+    ownerkey::wipe(input, sizeof(input));
+    return ok;
+}
+#endif
+
 // ---- the button-started recovery mode: RTC memory survives esp_restart(), not a power cut -------
 struct Arm { uint32_t magic; uint8_t mode, inv, pad[2]; };
 static RTC_NOINIT_ATTR Arm g_arm;
@@ -209,7 +237,9 @@ void begin() {
     const provision::SentinelView sv = provision::sentinelLoad(g_sentinel);
     g_state = provision::withSentinel(g_state, sv.read, sv.cur);
     // Every owned device has its ownership in both sentinel sectors (a board from older firmware, a repair after damage).
-    if (g_state != provision::State::New && !provision::sentinelOwn(g_sentinel))
+    // A trial-only dry run repairs nothing in storage it shares with the previous image: that image repairs the
+    // sentinel at its own next start (Codex R3-04).
+    if (g_state != provision::State::New && !ORCON_TRIAL_ONLY && !provision::sentinelOwn(g_sentinel))
         Serial.println("[owner] ownership sentinel not written; will repeat at the next boot");
     const bool armed = g_arm.magic == ARM_MAGIC && g_arm.inv == uint8_t(~g_arm.mode) && g_arm.mode <= uint8_t(Mode::WifiReset);
     g_boot = armed ? Mode(g_arm.mode) : Mode::None;
@@ -300,6 +330,7 @@ bool requestFactoryReset() {
     return provision::request(o);
 }
 bool resetPending() { Ops o; return o.marker() == provision::Marker::Set; }
+bool trialMayStart() { Ops o; return provision::trialMayStart(o); }
 bool resumeFactoryReset(bool& ran) {
     Ops o;
     ran = o.marker() == provision::Marker::Set;

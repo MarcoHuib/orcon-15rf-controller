@@ -1,0 +1,461 @@
+diff --git a/components/homekit/esp_hap_core/include/hap.h b/components/homekit/esp_hap_core/include/hap.h
+index bc32f1b..de9424b 100644
+--- a/components/homekit/esp_hap_core/include/hap.h
++++ b/components/homekit/esp_hap_core/include/hap.h
+@@ -1562,6 +1562,19 @@ void hap_register_event_handler(hap_event_handler_t handler);
+  */
+ int hap_get_paired_controller_count();
+ 
++/** Orcon patch: one paired controller, for the owner's device-side administration. */
++typedef struct {
++    char id[64];
++    bool admin;
++} hap_paired_controller_t;
++
++/** Orcon patch: copy up to max paired controllers. Call only in the HAP HTTPD task (httpd_queue_work). */
++int hap_get_paired_controllers(hap_paired_controller_t *out, int max);
++
++/** Orcon patch: remove one controller with the effects of a HAP Remove Pairing request (its sessions
++ * close; removing the last admin removes all). Call only in the HAP HTTPD task (httpd_queue_work). */
++int hap_remove_paired_controller(const char *id);
++
+ /*
+  * Enable Simple HTTP Debugging
+  *
+diff --git a/components/homekit/esp_hap_core/src/esp_hap_ip_services.c b/components/homekit/esp_hap_core/src/esp_hap_ip_services.c
+index db5de95..0a94271 100644
+--- a/components/homekit/esp_hap_core/src/esp_hap_ip_services.c
++++ b/components/homekit/esp_hap_core/src/esp_hap_ip_services.c
+@@ -116,6 +116,7 @@ static int hap_http_pair_setup_handler(httpd_req_t *req)
+ 			 * event notifications.
+ 			 */
+ 			((hap_secure_session_t *)ctx)->conn_identifier = fd;
++			((hap_secure_session_t *)ctx)->conn_token = hap_platform_httpd_conn_token(fd);
+             hap_platform_httpd_set_sess_ctx(req, ctx, hap_free_session, true);
+             httpd_sess_set_send_override(hap_priv.server, fd, hap_httpd_send);
+             httpd_sess_set_recv_override(hap_priv.server, fd, hap_httpd_recv);
+@@ -158,6 +159,7 @@ static int hap_http_pair_verify_handler(httpd_req_t *req)
+ 			 */
+             int fd = httpd_req_to_sockfd(req);
+ 			((hap_secure_session_t *)ctx)->conn_identifier = fd;
++			((hap_secure_session_t *)ctx)->conn_token = hap_platform_httpd_conn_token(fd);
+ 
+             struct timeval timeout;
+             timeout.tv_sec = hap_priv.cfg.recv_timeout;
+@@ -1432,7 +1434,7 @@ static void hap_send_notification(void *arg)
+ 	char buf[250];
+ 	for (i = 0; i < HAP_MAX_SESSIONS; i++) {
+ 		session = hap_priv.sessions[i];
+-		if (!session)
++		if (!session || session->closing)
+ 			continue;
+         ctrl_connected = true;
+ 		int fd = session->conn_identifier;
+@@ -1688,6 +1690,12 @@ int hap_mdns_announce(bool first)
+         /* Else, just update TXT records. Not add new service.*/
+         ESP_MFI_DEBUG(ESP_MFI_DEBUG_INFO, "Re-announcing _hap._tcp mDNS service");
+         ret = hap_mdns_serv_update_txt(&hap_priv.hap_mdns_handle, txt, i);
++        /* Orcon patch: the integration hides the service while the accessory is unpaired and not in a
++         * pairing window. Add it again instead of only updating the TXT records of a removed service. */
++        if (ret != HAP_SUCCESS) {
++            ret = hap_mdns_serv_start(&hap_priv.hap_mdns_handle,
++                hap_priv.primary_acc.name, "_hap", "_tcp", hap_platform_httpd_get_port(), txt, i);
++        }
+     }
+     if (ret != 0) {
+         ESP_MFI_DEBUG(ESP_MFI_DEBUG_ERR, "Failed to announce _hap mDNS service");
+diff --git a/components/homekit/esp_hap_core/src/esp_hap_network_io.c b/components/homekit/esp_hap_core/src/esp_hap_network_io.c
+index bf70140..4d78742 100644
+--- a/components/homekit/esp_hap_core/src/esp_hap_network_io.c
++++ b/components/homekit/esp_hap_core/src/esp_hap_network_io.c
+@@ -33,6 +33,7 @@
+ #include <esp_hap_database.h>
+ #include <esp_hap_pair_common.h>
+ #include <esp_hap_pair_verify.h>
++#include <hap_platform_httpd.h>
+ 
+ #define HAP_MAX_NW_FRAME_SIZE	1024 /* As per HAP Specifications */
+ #define AUTH_TAG_LEN            16
+@@ -157,6 +158,8 @@ int hap_decrypt_data(hap_decrypt_frame_t *frame, hap_secure_session_t *session,
+ int hap_httpd_send(httpd_handle_t hd, int sockfd, const char *buf, unsigned buf_len, int flags)
+ {
+ 	hap_secure_session_t *session = httpd_sess_get_ctx(hap_priv.server, sockfd);
++	/* Orcon patch: a controller that receives events is in use as well (eviction order). */
++	hap_platform_httpd_conn_used(sockfd);
+ 	if (session && (session->state == STATE_VERIFIED)) {
+ 		uint8_t *buf_ptr = (uint8_t *)buf;
+ 		int tmp_buf_len = buf_len;
+@@ -181,6 +184,7 @@ int hap_httpd_recv(httpd_handle_t hd, int sockfd, char *buf, unsigned buf_len, i
+ {
+ 	static hap_decrypt_frame_t decrypt_frame;
+ 	hap_secure_session_t *session = httpd_sess_get_ctx(hap_priv.server, sockfd);
++	hap_platform_httpd_conn_used(sockfd);
+ 	if (session) {
+ 		if (session->state == STATE_VERIFIED) {
+ 			return hap_decrypt_data(&decrypt_frame, session, buf, buf_len,
+diff --git a/components/homekit/esp_hap_core/src/esp_hap_pair_setup.c b/components/homekit/esp_hap_core/src/esp_hap_pair_setup.c
+index a96fb1b..e93eac4 100644
+--- a/components/homekit/esp_hap_core/src/esp_hap_pair_setup.c
++++ b/components/homekit/esp_hap_core/src/esp_hap_pair_setup.c
+@@ -42,6 +42,7 @@
+ #include <esp_hap_main.h>
+ #include <esp_hap_acc.h>
+ #include <esp_mfi_debug.h>
++#include <hap_platform_httpd.h>
+ 
+ /* Maximum attempts allowed for Pair Setup, as per HAP Specifications */
+ #define HAP_PAIR_SETUP_MAX_ATTEMPTS	100
+@@ -458,9 +459,11 @@ static uint8_t hap_pair_setup_get_received_state(uint8_t *buf, int inlen)
+ static void hap_pair_setup_timeout(TimerHandle_t handle)
+ {
+     ESP_MFI_DEBUG(ESP_MFI_DEBUG_ERR, "Clearing Pair Setup Context due to inactivity");
+-    pair_setup_ctx_t *ps_ctx = pvTimerGetTimerID(handle);
+-    if (ps_ctx) {
+-        httpd_sess_trigger_close(hap_priv.server, ps_ctx->sock_fd);
++    /* Orcon patch: this runs in the timer task while the HTTPD task may free the context. The timer
++     * carries the connection token of the Pair Setup instead of a context pointer. */
++    uint32_t conn = (uint32_t)(uintptr_t)pvTimerGetTimerID(handle);
++    if (conn) {
++        hap_platform_httpd_close_conn(conn);
+         hap_report_event(HAP_EVENT_PAIRING_ABORTED, NULL, 0);
+     }
+ }
+@@ -489,7 +492,7 @@ static pair_setup_ctx_t *hap_pair_setup_ctx_action(int action)
+             if (ps_ctx) {
+                 ps_ctx->process = PROCESS_PAIR_SETUP;
+                 ps_ctx->timer = xTimerCreate("hap_setup_timer", HAP_SETUP_TIMEOUT_IN_TICKS,
+-                            pdFALSE, (void *) ps_ctx, hap_pair_setup_timeout);
++                            pdFALSE, NULL, hap_pair_setup_timeout);
+                 xTimerStart(ps_ctx->timer, 0);
+             }
+         }
+@@ -529,6 +532,9 @@ int hap_pair_setup_context_init(int sock_fd, void **ctx, uint8_t *buf, int bufsi
+ 		return HAP_FAIL;
+ 	}
+     ps_ctx->sock_fd = sock_fd;
++    if (ps_ctx->timer) {
++        vTimerSetTimerID(ps_ctx->timer, (void *)(uintptr_t)hap_platform_httpd_conn_token(sock_fd));
++    }
+ 	*ctx = ps_ctx;
+ 	ESP_MFI_DEBUG(ESP_MFI_DEBUG_INFO, "######## Starting Pair Setup ########");
+ 	return HAP_SUCCESS;
+diff --git a/components/homekit/esp_hap_core/src/esp_hap_pair_verify.c b/components/homekit/esp_hap_core/src/esp_hap_pair_verify.c
+index 7dbadf4..da7b5ac 100644
+--- a/components/homekit/esp_hap_core/src/esp_hap_pair_verify.c
++++ b/components/homekit/esp_hap_core/src/esp_hap_pair_verify.c
+@@ -37,6 +37,7 @@
+ #include <esp_hap_char.h>
+ #include <hexdump.h>
+ #include <esp_mfi_debug.h>
++#include <hap_platform_httpd.h>
+ #include <esp_mfi_rand.h>
+ 
+ #define PAIR_VERIFY_ENCRYPT_SALT	"Pair-Verify-Encrypt-Salt"
+@@ -73,10 +74,11 @@ void hap_close_session(hap_secure_session_t *session)
+     for (i = 0; i < HAP_MAX_SESSIONS; i++) {
+         if (!hap_priv.sessions[i])
+             continue;
+-        if (hap_priv.sessions[i] == session) {
++        if (hap_priv.sessions[i] == session && !session->closing) {
+             hap_report_event(HAP_EVENT_CTRL_DISCONNECTED, (session->ctrl->info.id),
+                     sizeof((session->ctrl->info.id)));
+-            httpd_sess_trigger_close(hap_priv.server, hap_priv.sessions[i]->conn_identifier);
++            session->closing = true;
++            hap_platform_httpd_close_conn(session->conn_token);
+         }
+     }
+ }
+@@ -89,12 +91,12 @@ void hap_close_sessions_of_ctrl(hap_ctrl_data_t *ctrl)
+ 	for (i = 0; i < HAP_MAX_SESSIONS; i++) {
+         if (!hap_priv.sessions[i])
+             continue;
+-		if (hap_priv.sessions[i]->ctrl == ctrl) {
++		if (hap_priv.sessions[i]->ctrl == ctrl && !hap_priv.sessions[i]->closing) {
+             hap_report_event(HAP_EVENT_CTRL_DISCONNECTED, (ctrl->info.id),
+                     sizeof((ctrl->info.id)));
+-			/* TODO: Use some generic function and not a direct HTTPD function
+-			 */
+-            httpd_sess_trigger_close(hap_priv.server, hap_priv.sessions[i]->conn_identifier);
++            /* Orcon patch: revoke now, close after this request's response (HTTPD task). */
++            hap_priv.sessions[i]->closing = true;
++            hap_platform_httpd_close_conn(hap_priv.sessions[i]->conn_token);
+ 		}
+ 	}
+ }
+diff --git a/components/homekit/esp_hap_core/src/esp_hap_pairings.c b/components/homekit/esp_hap_core/src/esp_hap_pairings.c
+index 012e345..256124f 100644
+--- a/components/homekit/esp_hap_core/src/esp_hap_pairings.c
++++ b/components/homekit/esp_hap_core/src/esp_hap_pairings.c
+@@ -39,7 +39,7 @@ bool hap_is_req_admin(void *__session)
+     if (!session) {
+         return false;
+     }
+-	if ((session->state == STATE_VERIFIED) && (session->ctrl->info.perms == 1)) {
++	if ((session->state == STATE_VERIFIED) && !session->closing && (session->ctrl->info.perms == 1)) {
+ 		return true;
+     }
+     return false;
+@@ -62,7 +62,8 @@ bool hap_is_req_secure(hap_secure_session_t *session)
+     if (!session) {
+         return false;
+     }
+-    if (session->state == STATE_VERIFIED) {
++    /* Orcon patch: a removed controller's session stays encrypted until it is closed, but grants nothing. */
++    if (session->state == STATE_VERIFIED && !session->closing) {
+         return true;
+     }
+     return false;
+@@ -121,6 +122,39 @@ static int hap_process_pair_remove(uint8_t *buf, int inlen, int bufsize, int *ou
+ 	return HAP_SUCCESS;
+ }
+ 
++/* Orcon patch: device-side pairing administration for the owner (management boot). HTTPD task only,
++ * like the Pairings handler whose Remove Pairing effects hap_remove_paired_controller() repeats. */
++int hap_get_paired_controllers(hap_paired_controller_t *out, int max)
++{
++    int count = 0;
++    for (int i = 0; i < HAP_MAX_CONTROLLERS && count < max; i++) {
++        if (hap_priv.controllers[i].valid) {
++            strlcpy(out[count].id, hap_priv.controllers[i].info.id, sizeof(out[count].id));
++            out[count].admin = hap_priv.controllers[i].info.perms == 1;
++            count++;
++        }
++    }
++    return count;
++}
++
++int hap_remove_paired_controller(const char *id)
++{
++    char ctrl_id[HAP_CTRL_ID_LEN] = {0};
++    strlcpy(ctrl_id, id, sizeof(ctrl_id));
++    hap_ctrl_data_t *ctrl = hap_get_controller(ctrl_id);
++    if (!ctrl) {
++        return HAP_FAIL;
++    }
++    hap_close_sessions_of_ctrl(ctrl);
++    hap_controller_remove(ctrl);
++    if (!is_admin_paired()) {
++        hap_remove_all_controllers();
++        hap_send_event(HAP_INTERNAL_EVENT_ACC_UNPAIRED);
++        hap_start_pairing_mode_timer();
++    }
++    return HAP_SUCCESS;
++}
++
+ static int hap_process_pair_add(uint8_t *buf, int inlen, int bufsize, int *outlen)
+ {
+ 	char ctrl_id[HAP_CTRL_ID_LEN];
+diff --git a/components/homekit/esp_hap_core/src/priv_includes/esp_hap_pair_common.h b/components/homekit/esp_hap_core/src/priv_includes/esp_hap_pair_common.h
+index 6d3892e..d307617 100644
+--- a/components/homekit/esp_hap_core/src/priv_includes/esp_hap_pair_common.h
++++ b/components/homekit/esp_hap_core/src/priv_includes/esp_hap_pair_common.h
+@@ -107,6 +107,10 @@ typedef struct {
+ 	 * Need to make this generic later.
+ 	 */
+ 	int conn_identifier;
++	/* Orcon patch: the connection this session lives on, and whether it is being closed (for example
++	 * because its controller was removed). A closing session grants nothing and receives no events. */
++	uint32_t conn_token;
++	bool closing;
+ } hap_secure_session_t;
+ 
+ void hap_tlv_data_init(hap_tlv_data_t *tlv_data, uint8_t *buf, int buf_size);
+diff --git a/components/homekit/esp_hap_platform/include/hap_platform_httpd.h b/components/homekit/esp_hap_platform/include/hap_platform_httpd.h
+index ce5b0dc..59b6e6e 100644
+--- a/components/homekit/esp_hap_platform/include/hap_platform_httpd.h
++++ b/components/homekit/esp_hap_platform/include/hap_platform_httpd.h
+@@ -130,6 +130,22 @@ int hap_platform_httpd_get_content_len(httpd_req_t *req);
+  */
+ httpd_handle_t *hap_platform_httpd_get_handle();
+ 
++/** Orcon patch: identity of the HAP connection on this socket, or 0. HTTPD task only. */
++uint32_t hap_platform_httpd_conn_token(int fd);
++
++/** Orcon patch: the socket of the connection this token names while it is still open, else -1. HTTPD task only. */
++int hap_platform_httpd_conn_fd(uint32_t token);
++
++/** Orcon patch: close this connection from any task, only if the token still names it. If the work item
++ * cannot be queued, the HTTPD task closes it now (when it is the caller) or at its next connection event. */
++esp_err_t hap_platform_httpd_close_conn(uint32_t token);
++
++/** Orcon patch: how often a close could not be queued (diagnostics). */
++uint32_t hap_platform_httpd_close_failures(void);
++
++/** Orcon patch: a request arrived on this connection (least-recently-used eviction). HTTPD task only. */
++void hap_platform_httpd_conn_used(int fd);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/components/homekit/esp_hap_platform/src/hap_platform_httpd.c b/components/homekit/esp_hap_platform/src/hap_platform_httpd.c
+index 4c5d443..4e50f6c 100644
+--- a/components/homekit/esp_hap_platform/src/hap_platform_httpd.c
++++ b/components/homekit/esp_hap_platform/src/hap_platform_httpd.c
+@@ -22,8 +22,154 @@
+  *
+  */
+ #include <esp_http_server.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
++#include <lwip/sockets.h>
+ 
+ httpd_handle_t *int_handle;
++
++/* Orcon patch: a deferred close must name one connection, not a socket number or session slot that a
++ * newer connection can reuse before the HTTPD task runs the close. Every accepted connection gets a
++ * generation. A close token is (generation << 8 | socket index) and acts only while that generation
++ * still owns the socket. The tables are only touched in the HTTPD task (open_fn, close_fn, work, recv).
++ * The SDK's LRU purge has the same flaw (it closes its victim later by session slot), so it is replaced
++ * by an eviction through the same immediate shutdown. */
++_Static_assert(CONFIG_LWIP_MAX_SOCKETS <= 256, "socket index must fit the close token");
++static uint32_t s_conn_generation[CONFIG_LWIP_MAX_SOCKETS];
++static TickType_t s_conn_used[CONFIG_LWIP_MAX_SOCKETS];
++static bool s_conn_ending[CONFIG_LWIP_MAX_SOCKETS];
++static uint32_t s_last_generation;
++/* A close whose work item could not be queued (httpd_queue_work failed): the HTTPD task runs it at its next
++ * connection event, so a failed queue never leaves the connection holding its slot unnoticed. */
++static uint32_t s_close_pending[CONFIG_LWIP_MAX_SOCKETS];
++static uint32_t s_close_queue_failures;
++static TaskHandle_t s_httpd_task;
++
++static void hap_conn_close_now(int index, uint32_t generation)   /* HTTPD task */
++{
++    if (generation && s_conn_generation[index] == generation) {
++        s_conn_ending[index] = true;
++        /* Ends the connection now. The socket number stays reserved until the HTTPD task deletes this
++         * session itself (its next read fails), so no other connection can be hit. */
++        shutdown(index + LWIP_SOCKET_OFFSET, SHUT_RDWR);
++    }
++}
++
++static void hap_conn_run_pending(void)   /* HTTPD task */
++{
++    for (int i = 0; i < CONFIG_LWIP_MAX_SOCKETS; i++) {
++        uint32_t generation = __atomic_exchange_n(&s_close_pending[i], 0, __ATOMIC_SEQ_CST);
++        if (generation) {
++            hap_conn_close_now(i, generation);
++        }
++    }
++}
++
++static int hap_conn_index(int fd)
++{
++    int index = fd - LWIP_SOCKET_OFFSET;
++    return index >= 0 && index < CONFIG_LWIP_MAX_SOCKETS ? index : -1;
++}
++
++static esp_err_t hap_conn_open(httpd_handle_t hd, int fd)
++{
++    int index = hap_conn_index(fd);
++    if (index < 0) {
++        return ESP_FAIL;
++    }
++    s_httpd_task = xTaskGetCurrentTaskHandle();
++    hap_conn_run_pending();
++    s_last_generation = (s_last_generation + 1) & 0xFFFFFF;
++    if (!s_last_generation) {
++        s_last_generation = 1;
++    }
++    s_conn_generation[index] = s_last_generation;
++    s_conn_ending[index] = false;
++    TickType_t now = s_conn_used[index] = xTaskGetTickCount();
++    /* Keep one session slot free: when this connection fills the table, end the least recently used
++     * other connection now, so the next controller can always connect. */
++    int open = 0, ending = 0, victim = -1;
++    for (int i = 0; i < CONFIG_LWIP_MAX_SOCKETS; i++) {
++        if (!s_conn_generation[i]) {
++            continue;
++        }
++        open++;
++        if (s_conn_ending[i]) {
++            ending++;
++        } else if (i != index && (victim < 0 || now - s_conn_used[i] > now - s_conn_used[victim])) {
++            victim = i;
++        }
++    }
++    if (open >= CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS && !ending && victim >= 0) {
++        s_conn_ending[victim] = true;
++        shutdown(victim + LWIP_SOCKET_OFFSET, SHUT_RDWR);
++    }
++    return ESP_OK;
++}
++
++void hap_platform_httpd_conn_used(int fd)
++{
++    int index = hap_conn_index(fd);
++    if (index >= 0) {
++        s_conn_used[index] = xTaskGetTickCount();
++    }
++    hap_conn_run_pending();
++}
++
++static void hap_conn_close(httpd_handle_t hd, int fd)
++{
++    int index = hap_conn_index(fd);
++    if (index >= 0) {
++        s_conn_generation[index] = 0;
++    }
++    close(fd);
++}
++
++uint32_t hap_platform_httpd_conn_token(int fd)
++{
++    int index = hap_conn_index(fd);
++    return index < 0 || !s_conn_generation[index] ? 0 : (s_conn_generation[index] << 8) | (uint32_t)index;
++}
++
++int hap_platform_httpd_conn_fd(uint32_t token)
++{
++    int index = token & 0xFF;
++    if (index < CONFIG_LWIP_MAX_SOCKETS && (token >> 8) && s_conn_generation[index] == (token >> 8)) {
++        return index + LWIP_SOCKET_OFFSET;
++    }
++    return -1;
++}
++
++static void hap_conn_close_if_current(void *arg)
++{
++    uint32_t token = (uint32_t)(uintptr_t)arg;
++    if ((token & 0xFF) < CONFIG_LWIP_MAX_SOCKETS) {
++        hap_conn_close_now(token & 0xFF, token >> 8);
++    }
++    hap_conn_run_pending();
++}
++
++esp_err_t hap_platform_httpd_close_conn(uint32_t token)
++{
++    if (!int_handle || !token || (token & 0xFF) >= CONFIG_LWIP_MAX_SOCKETS) {
++        return ESP_ERR_INVALID_STATE;
++    }
++    esp_err_t err = httpd_queue_work(*int_handle, hap_conn_close_if_current, (void *)(uintptr_t)token);
++    if (err != ESP_OK) {
++        __atomic_add_fetch(&s_close_queue_failures, 1, __ATOMIC_SEQ_CST);
++        if (xTaskGetCurrentTaskHandle() == s_httpd_task) {
++            hap_conn_close_now(token & 0xFF, token >> 8);   /* already in the HTTPD task: close now */
++        } else {
++            __atomic_store_n(&s_close_pending[token & 0xFF], token >> 8, __ATOMIC_SEQ_CST);
++        }
++    }
++    return err;
++}
++
++uint32_t hap_platform_httpd_close_failures(void)
++{
++    return __atomic_load_n(&s_close_queue_failures, __ATOMIC_SEQ_CST);
++}
+ int hap_platform_httpd_start(httpd_handle_t *handle)
+ {
+     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+@@ -35,9 +181,11 @@ int hap_platform_httpd_start(httpd_handle_t *handle)
+     config.max_uri_handlers   = CONFIG_HAP_HTTP_MAX_URI_HANDLERS;
+     config.max_resp_headers   = 8;
+     config.backlog_conn       = 5;
+-    config.lru_purge_enable   = true;
++    config.lru_purge_enable   = false;   /* Orcon patch: see hap_conn_open() */
+     config.recv_wait_timeout  = 5;
+     config.send_wait_timeout  = 5;
++    config.open_fn            = hap_conn_open;
++    config.close_fn           = hap_conn_close;
+ 
+     esp_err_t err =  httpd_start(handle, &config);
+     if (err == ESP_OK) {

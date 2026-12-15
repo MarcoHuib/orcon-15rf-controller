@@ -80,6 +80,9 @@ constexpr uint8_t kSpeedMax = 3;   // MultiSpeed: Orcon's three stands
 // commands (RATE_CTL_MS), a physical remote within the last 3 s (REMOTE_GUARD_MS). Tried again every kRetryEveryMs
 // for at most kRetryMs; every other refusal (budget, profile, identity, update, ...) is final at once.
 constexpr uint32_t kRetryMs = 10000, kRetryEveryMs = 500;
+// Woning's slider sends several values while it moves (dts15, 13-12: 1 s apart, stand 1 then stand 3, both on air):
+// a request waits until no newer one came for kSettleMs, so one gesture is one command.
+constexpr uint32_t kSettleMs = 1000;
 inline bool transientRefusal(int code, const char* e) {
     return (code == 409 || code == 429) && e &&
            (!strcmp(e, "session-busy") || !strcmp(e, "too-fast") || !strcmp(e, "remote-active"));
@@ -88,11 +91,12 @@ inline bool admitted(int code, const char* e) {   // queued, a duplicate, or the
     return code == 202 || code == 200 || (code == 409 && e && !strcmp(e, "unit-already-in-mode"));
 }
 
-// One open request, the latest wins (Woning's slider sends several in a row). Loop task only.
+// One open request, the latest wins (Woning's slider sends several in a row), admitted once the slider has settled
+// (kSettleMs without a newer request). Loop task only.
 struct Pending {
     Req req = Req::None;
     uint32_t sinceMs = 0, nextMs = 0;
-    void take(Req r, uint32_t now) { req = r; sinceMs = now; nextMs = now; }
+    void take(Req r, uint32_t now) { req = r; sinceMs = now; nextMs = now + kSettleMs; }
     bool due(uint32_t now) const { return req != Req::None && int32_t(now - nextMs) >= 0; }
     // After one admission attempt: true = keep it and try again later, false = done (admitted or final refusal).
     bool retryAfter(int code, const char* e, uint32_t now) {

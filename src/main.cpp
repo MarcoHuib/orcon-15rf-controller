@@ -10,6 +10,9 @@
 //   net            WiFi / web / OLED
 #include <Arduino.h>
 #include "config.h"
+#if ORCON_NATIVE_PROBE
+#include "integrations.h"
+#endif
 #if ORCON_TX_POC
 #include "tx_poc_runtime.h"
 #endif
@@ -26,12 +29,19 @@
 static uint32_t g_loopMaxUs = 0;
 
 void setup() {
+#if ORCON_NATIVE_PROBE && !ORCON_MATTER
+    integration_probe::earlyBegin();
+#endif
     Serial.begin(DEBUG_SERIAL_BAUD);
     delay(200);
+#if ORCON_NATIVE_PROBE
+    integration_probe::afterEarlyBegin();
+#endif
     Serial.printf("\nOrcon 15RF emulator starting... fw=%s\n", FW_VERSION);
-#if RX_ONLY && !ORCON_TX_POC
+#if RX_ONLY && (!ORCON_TX_POC || (ORCON_NATIVE_PROBE && !ORCON_TX_RF_ENABLE))
     // OTA contract: the signed-OTA policy (ota_policy.cpp, also on boards in use) installs an rx-only image only
-    // when it contains this text. It used to come from the legacy web pages; keep it in the RX-only image.
+    // when it contains this text. It used to come from the legacy web pages; keep it in the RX-only image. A native
+    // probe without ORCON_MM_TX has every transmit path compiled out (#error in integrations.cpp): rx-only too.
     Serial.println("RX-ONLY TEST FIRMWARE: receive only, no 868 MHz transmission");
 #endif
 

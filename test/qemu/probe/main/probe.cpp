@@ -505,6 +505,9 @@ static bool failSafeArmed() { Lock l; return chip::Server::GetInstance().GetFail
 static uint8_t unitStand(const char* key) {   // the stand a request asked for, as the unit then reports it (31D9)
     return !strcmp(key, "1") ? 1 : !strcmp(key, "2") ? 2 : !strcmp(key, "3") ? 3 : !strcmp(key, "auto") ? 4 : 0;
 }
+#if ORCON_COMBINED_FIXTURE
+#include "../../../../experiments/apple-home-ux/native/qemu/combined.h"
+#endif
 static void commissionTask(void* arg) {
     const char sc = char(uintptr_t(arg));
     for (int i = 0; i < 3000 && !orcon_matter::matterReady(); ++i) delay(10);
@@ -553,6 +556,10 @@ static void commissionTask(void* arg) {
 void setup() {
     Serial.begin(115200);
     const char sc = scenario();
+#if ORCON_COMBINED_FIXTURE
+    if (sc >= '0' && sc <= '9') { startCombined(sc - '0'); return; }
+    if (sc == 'M') { startCombined(10); return; }   // Matter without HomeKit, with the web server
+#endif
     const bool tap = sc == 'K' || sc == 'L';   // chip-tool beside QEMU on a TAP link (tools/qemu_memtest.sh --commission)
     startEthernet();
     for (int i = 0; i < 300 && !g_netUp && !(tap && g_ip6Up); ++i) delay(100);
@@ -612,6 +619,9 @@ void setup() {
 }
 
 void loop() {   // Orcon's loop task. What the component's net::loop() hook does each pass (a --wrap never applies to a
+#if ORCON_COMBINED_FIXTURE
+    if (combinedFixture) { loopCombined(); delay(10); return; }
+#endif
     orcon_matter::serviceControl(millis());   // call inside the defining object, so the probe calls it directly)
     delay(10);
 }

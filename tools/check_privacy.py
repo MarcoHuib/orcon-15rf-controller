@@ -15,6 +15,7 @@ ALLOWED_IDS = {"29:012345", "29:074565", "32:178990", "32:179422", "63:262143"} 
 ALLOWED_IDS |= {"63:262142"}   # RAMSES NUL address (the 1FC9 bind offer target): a protocol constant, not a device
 ALLOWED_IPS = {"0.0.0.0", "127.0.0.1", "10.0.0.5", "192.168.1.10", "192.168.4.1",
                "192.168.2.137", "192.168.2.139", "192.168.2.140"}                    # pre-existing defaults/examples
+ALLOWED_IPS |= {"224.0.0.251"}   # the mDNS multicast group (RFC 6762): a protocol constant, not a host
 ID = re.compile(r"\b(\d\d):(\d{6})\b")
 MAC = re.compile(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
 IP = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)")   # as \b...\b, but never inside a longer dotted number (an OID)

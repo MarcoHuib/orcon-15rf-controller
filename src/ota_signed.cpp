@@ -20,6 +20,10 @@
 #include "setup_web.h"
 #include "rf_console.h"
 #include "tx_poc_caps.h"
+#if ORCON_NATIVE_PROBE
+#include "integrations.h"
+#include "ota_prefix.h"
+#endif
 #if ORCON_OWNER_MODEL
 #include "owner_store.h"
 #endif
@@ -42,10 +46,26 @@
 // rollback). Evidence row rollback-hook-<env> checks the linked ELF.
 extern "C" bool verifyRollbackLater() { return true; }
 
+#ifndef ORCON_TRIAL_ONLY
+#define ORCON_TRIAL_ONLY 0
+#endif
+#ifndef ORCON_TRIAL_WEB_CONTROL   // the final validation trial: web RF commands pass the read-only filter
+#define ORCON_TRIAL_WEB_CONTROL 0
+#endif
+#if ORCON_TRIAL_ONLY
+namespace trialguard { uint32_t deadlineS(); bool armed(); }   // experiments/apple-home-ux/native/trial_guard.cpp
+#endif
+
 namespace ota {
 
 static WebServer* g_s = nullptr;
-static const uint32_t NONCE_TTL_MS = 300000, CONFIRM_AFTER_MS = 60000, ROLLBACK_AFTER_MS = 300000;
+#if ORCON_TRIAL_ONLY && defined(ORCON_TRIAL_ROLLBACK_S)
+static_assert(ORCON_TRIAL_ROLLBACK_S >= 300 && ORCON_TRIAL_ROLLBACK_S <= 3600, "a trial lasts 5 to 60 minutes");
+static const uint32_t ROLLBACK_AFTER_MS = uint32_t(ORCON_TRIAL_ROLLBACK_S) * 1000;   // trial-only: the trial's length
+#else
+static const uint32_t ROLLBACK_AFTER_MS = 300000;
+#endif
+static const uint32_t NONCE_TTL_MS = 300000, CONFIRM_AFTER_MS = 60000;
 enum class St : uint8_t { Idle, Ready, Writing, Done, Failed };
 static St g_st = St::Idle;
 static char g_nonce[33] = "";
@@ -54,6 +74,10 @@ static otap::Manifest g_m;
 static otap::Scanner g_scan("");
 static const esp_partition_t* g_part = nullptr;
 static esp_ota_handle_t g_h = 0;
+#if ORCON_NATIVE_PROBE
+static_assert(otap::StagedPrefix::size == SPI_FLASH_SEC_SIZE);
+static otap::StagedPrefix g_prefix;
+#endif
 static uint32_t g_rx = 0;
 static mbedtls_sha256_context g_sha;
 static const char* g_err = "none";
@@ -88,7 +112,9 @@ static void readTrialState() {
     g_pending = r == otap::RunState::Trial;
     g_stateOpen = r == otap::RunState::Unknown;
 }
-static bool g_hold = false;   // rollback test: this trial boot refuses to confirm itself (RAM only)
+// Rollback test: this trial boot refuses to confirm itself (RAM only). A trial-only dry-run build holds from boot on
+// (and cannot confirm at all: trial_guard.cpp), so its return to the previous image never needs a request.
+static bool g_hold = ORCON_TRIAL_ONLY;
 #define ORCON_STR2(x) #x
 #define ORCON_STR(x) ORCON_STR2(x)
 // The release number as text in the image: tools/orcon.py and tools/release_ci.py refuse a bundle whose version differs.
@@ -230,6 +256,10 @@ static bool ownerKeyUsable() {
 #endif
 }
 static const char* manualBlocked() {
+#if ORCON_NATIVE_PROBE
+    if (updsvc::maintenanceRequired()) return "maintenance-required";
+    if (updsvc::maintenanceCancelled()) return "cancelled";
+#endif
     if (g_dl) return "update-busy";
     if (g_selected || net::restartQueued()) return "restart-pending";
     if (bootMismatch()) return "boot-slot-mismatch";
@@ -322,13 +352,15 @@ static void handleBegin() {
 // ---- the image writer: the inactive slot, hashed and scanned on the way (upload and one-click update) -----------
 // A rejected or interrupted image never stays a complete ESP image in the inactive slot: the bootloader's last-resort
 // scan (when the selected slot fails to load) would start it without the release checks (Codex r3). Erase its first
-// sector. shortcut: a power cut between the last byte and the checks still leaves one; withholding the header until
-// the checks pass would close that too.
+// sector. Combined also stages the header until the signed digest and policy checks pass.
 static void scrub() {
     if (g_part && esp_partition_erase_range(g_part, 0, SPI_FLASH_SEC_SIZE) != ESP_OK) Serial.println("[ota] could not erase the rejected image's first sector");
 }
 static void abortWrite(const char* e) {
     if (g_st == St::Writing) { esp_ota_abort(g_h); mbedtls_sha256_free(&g_sha); scrub(); }
+#if ORCON_NATIVE_PROBE
+    g_prefix.discard();
+#endif
     g_st = St::Failed; g_err = e;
 }
 static const char* startWrite() {   // Ready -> Writing
@@ -339,7 +371,17 @@ static const char* startWrite() {   // Ready -> Writing
     // The owner key is read by both callers' admission on the loop task, just before this (manualBlocked at the upload's
     // start, claimDownload before the worker exists); NVS and the self-test are not read from the worker. The key cannot
     // go away meanwhile: the PRG menu (recovery, factory reset) refuses while updsvc::busy() (Codex legacy r7).
+#if ORCON_NATIVE_PROBE
+    if (g_part->encrypted) { g_st = St::Failed; return g_err = "encrypted-slot-unsupported"; }
+    if (!g_prefix.begin()) { g_st = St::Failed; return g_err = "low-memory"; }
+    if (esp_ota_begin(g_part, g_m.size, &g_h) != ESP_OK) {
+        g_prefix.discard();
+        g_st = St::Failed;
+        return g_err = "ota-begin-failed";
+    }
+#else
     if (esp_ota_begin(g_part, OTA_WITH_SEQUENTIAL_WRITES, &g_h) != ESP_OK) { g_st = St::Failed; return g_err = "ota-begin-failed"; }
+#endif
     mbedtls_sha256_init(&g_sha); mbedtls_sha256_starts_ret(&g_sha, 0);
     g_rx = 0; g_st = St::Writing;
     return nullptr;
@@ -347,7 +389,15 @@ static const char* startWrite() {   // Ready -> Writing
 static const char* writeChunk(const uint8_t* d, size_t n) {
     if (g_st != St::Writing) return g_err;
     if (g_rx + n > g_m.size) { abortWrite("image-too-large"); return g_err; }
+#if ORCON_NATIVE_PROBE
+    if (updsvc::maintenanceCancelled()) { abortWrite("cancelled"); return g_err; }
+    const bool ok = g_prefix.feed(g_rx, d, n, [](size_t offset, const uint8_t* data, size_t bytes) {
+        return esp_ota_write_with_offset(g_h, data, bytes, offset) == ESP_OK;
+    });
+    if (!ok) { abortWrite("flash-write-failed"); return g_err; }
+#else
     if (esp_ota_write(g_h, d, n) != ESP_OK) { abortWrite("flash-write-failed"); return g_err; }
+#endif
     mbedtls_sha256_update_ret(&g_sha, d, n);
     g_scan.feed(d, n);
     g_rx += n;
@@ -357,11 +407,30 @@ static const char* writeChunk(const uint8_t* d, size_t n) {
 // anything change what boots next: as a PENDING_VERIFY trial with bootloader rollback.
 static const char* endWrite() {
     if (g_st != St::Writing) return g_err;
+#if ORCON_NATIVE_PROBE
+    if (updsvc::maintenanceCancelled()) { abortWrite("cancelled"); return g_err; }
+#endif
     uint8_t hash[32]; mbedtls_sha256_finish_ret(&g_sha, hash); mbedtls_sha256_free(&g_sha);
     const char* e = otap::checkImage(g_m, g_scan, g_rx, hash);
-    if (e) { esp_ota_abort(g_h); scrub(); g_st = St::Failed; return g_err = e; }
+    if (e) {
+#if ORCON_NATIVE_PROBE
+        g_prefix.discard();
+#endif
+        esp_ota_abort(g_h); scrub(); g_st = St::Failed; return g_err = e;
+    }
+#if ORCON_NATIVE_PROBE
+    const bool headerWritten = g_prefix.publish(g_rx, [](size_t offset, const uint8_t* data, size_t bytes) {
+        return esp_ota_write_with_offset(g_h, data, bytes, offset) == ESP_OK;
+    });
+    g_prefix.discard();
+    if (!headerWritten) esp_ota_abort(g_h);
+#else
+    constexpr bool headerWritten = true;
+#endif
     // ESP-IDF validates the image (header, segments, appended SHA-256) before it can boot.
-    if (esp_ota_end(g_h) != ESP_OK) { scrub(); g_st = St::Failed; return g_err = "image-invalid"; }
+    if (!headerWritten || esp_ota_end(g_h) != ESP_OK) {
+        scrub(); g_st = St::Failed; return g_err = headerWritten ? "image-invalid" : "flash-write-failed";
+    }
     if (esp_ota_set_boot_partition(g_part) != ESP_OK) { scrub(); g_st = St::Failed; return g_err = "set-boot-failed"; }
     g_selected = true;
     g_st = St::Done;
@@ -466,6 +535,12 @@ static void handleDiag() {
              (unsigned long)g_crumb.boots, g_prevKnown ? long(g_prevUptimeS) : -1L, (unsigned long)ESP.getFreeHeap(),
              (unsigned long)ESP.getMinFreeHeap(), esp_ota_get_running_partition()->label, stateName(esp_ota_get_running_partition()));
     o += b;
+#if ORCON_TRIAL_ONLY
+    // The trial's two limits, read now (Codex R7-02): the software return and the RTC watchdog, its enable bit read back.
+    snprintf(b, sizeof(b), "\"trial\":{\"rollback_s\":%lu,\"wdt_s\":%lu,\"wdt_armed\":%s},", (unsigned long)(ROLLBACK_AFTER_MS / 1000),
+             (unsigned long)::trialguard::deadlineS(), ::trialguard::armed() ? "true" : "false");
+    o += b;
+#endif
     snprintf(b, sizeof(b), "\"rx\":{\"state\":%u,\"frames\":%lu,\"recoveries\":%u,\"lost\":%lu,\"uart_overflows\":%lu,\"queue_drops\":%lu},",
              r.rxState, (unsigned long)r.frames, r.rxRecoveries, (unsigned long)r.rxLost, (unsigned long)r.uartOverflows, (unsigned long)r.queueDrops);
     o += b;
@@ -525,6 +600,21 @@ void begin(WebServer& s) {
     if (xTaskCreatePinnedToCore(loopWatch, "loop_watch", 2048, nullptr, 2, nullptr, 0) != pdPASS) Serial.println("[ota] loop watchdog not started");
     note(rfcon::INFO, "opgestart: %s, reden %s, vorige sessie %ld s, %s%s", run->label, resetName(esp_reset_reason()),
          g_prevKnown ? long(g_prevUptimeS) : -1L, variantOfThisBuild(), g_pending ? ", proefstart na OTA" : "");
+#if ORCON_TRIAL_ONLY
+    // At most 95 characters (note's buffer), so the watchdog's state is never cut off (Codex R7-02): 81 with "NIET".
+    note(rfcon::WARN, "dry-run: bevestigt zichzelf nooit; terug na %lu s; RTC-watchdog %lu s %s",
+         (unsigned long)(ROLLBACK_AFTER_MS / 1000), (unsigned long)::trialguard::deadlineS(), ::trialguard::armed() ? "actief" : "NIET actief");
+    // Read-only for the owner: what the previous image relies on after the rollback (Wi-Fi, password, owner key, RF
+    // profiles, Matter fabrics, settings) is shared storage, so no web request may change it. Only reading, logging in
+    // or out, and a restart (which returns to the previous image at once) pass; every other request is refused before
+    // its handler runs (Arduino WebServer middleware, on every route of this server).
+    s.addMiddleware([](WebServer& w, Middleware::Callback next) {
+        if (otap::dryRunRequestAllowed(w.method() == HTTP_GET, w.uri().c_str(), ORCON_TRIAL_WEB_CONTROL)) return next();
+        w.sendHeader("Cache-Control", "no-store");
+        w.send(409, "application/json", "{\"error\":\"dry-run-read-only\"}");
+        return true;
+    });
+#endif
     s.on("/api/ota",        HTTP_GET,  handleInfo);
 #if ORCON_OWNER_MODEL
     // Writing firmware needs the owner's session and CSRF token besides the signature. Builds without the ownership
@@ -574,10 +664,31 @@ void tick(uint32_t now) {
     // Healthy = this image runs, joined the network (so a later OTA can still reach it) and the receiver is up. It is
     // confirmed only if the owner also has a recovery key; otherwise the previous image returns (otap::trialStep).
     static uint32_t lastTry = 0;
-    const bool healthy = !g_hold && net::wifiConnected() && radio::rxDiagnostics().rxState == 0;
+    bool healthy = !g_hold && net::wifiConnected() && radio::rxDiagnostics().rxState == 0;
+#if ORCON_NATIVE_PROBE && !ORCON_TRIAL_ONLY
+    static uint32_t healthySince = 0, lastKeyCheck = 0;
+    static bool keyOk = false;
+    healthy = healthy && integration_probe::otaConfirmReady();
+    if (!healthy) keyOk = false;
+    else if (!lastKeyCheck || now - lastKeyCheck >= 1000) {
+        lastKeyCheck = now;
+        keyOk = ownerKeyRegistered();
+    }
+    healthy = otap::trialHealthyFor(now, healthy && keyOk, healthySince, CONFIRM_AFTER_MS);
+#endif
     switch (otap::trialStep(now, healthy, lastTry, CONFIRM_AFTER_MS, ROLLBACK_AFTER_MS)) {
         case otap::Trial::TryConfirm:
-            if (ownerKeyRegistered() && esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+#if ORCON_NATIVE_PROBE && !ORCON_TRIAL_ONLY
+            if (!integration_probe::otaConfirmWebFresh()) return;
+#endif
+            if (!ownerKeyRegistered()) {
+#if ORCON_NATIVE_PROBE && !ORCON_TRIAL_ONLY
+                healthySince = 0;
+                keyOk = false;
+#endif
+                return;
+            }
+            if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
                 g_pending = false; note(rfcon::INFO, "nieuwe firmware bevestigd (gezond na %lu s)", (unsigned long)(now / 1000));
             }
             return;
