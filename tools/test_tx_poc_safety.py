@@ -1017,7 +1017,7 @@ REL_MUTATIONS={
   'release-type-hardcoded': rel_mut('          RELEASE_TYPE: ${{ inputs.release_type }}\n','          RELEASE_TYPE: major\n'),
   'verify-tag-rebound': rel_mut('          FW: ${{ needs.build.outputs.firmware_sha256 }}\n          TAG: ${{ needs.prepare.outputs.tag }}\n','          FW: ${{ needs.build.outputs.firmware_sha256 }}\n          TAG: v9.9.9\n'),
   'number-hardcoded': rel_mut('          NUMBER: ${{ needs.prepare.outputs.number }}\n','          NUMBER: 1000001\n'),
-  'tag-at-other-commit': rel_mut('          PRE: ${{ needs.prepare.outputs.pre }}\n          SHA: ${{ github.sha }}\n        run: |\n          {','          PRE: ${{ needs.prepare.outputs.pre }}\n          SHA: ${{ needs.build.outputs.firmware_sha256 }}\n        run: |\n          {'),
+  'tag-at-other-commit': rel_mut('          PRE: ${{ needs.prepare.outputs.pre }}\n          SHA: ${{ github.sha }}\n          RANK:','          PRE: ${{ needs.prepare.outputs.pre }}\n          SHA: ${{ needs.build.outputs.firmware_sha256 }}\n          RANK:'),
   'type-as-option': rel_mut('--notes="$NOTES" -- "$RELEASE_TYPE"','--notes="$NOTES" "$RELEASE_TYPE"'),
   'history-other-repo': rel_mut('          REPO: ${{ github.repository }}\n          GH_TOKEN: ${{ github.token }}\n        run: |\n          {','          REPO: someone/orcon-15rf-controller\n          GH_TOKEN: ${{ github.token }}\n        run: |\n          {'),
   'package-tag-unchecked': rel_mut(' --release "$TAG" --official',' --official'),
