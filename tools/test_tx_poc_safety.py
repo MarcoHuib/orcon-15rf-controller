@@ -863,6 +863,7 @@ def release_workflow_safe(text):
     assert d['env']=={'RELEASE_ENV':'heltec_v2_sx1276_control','PYTHONDONTWRITEBYTECODE':'1','PIP_DISABLE_PIP_VERSION_CHECK':'1'},('workflow env: exactly as reviewed',d['env'])
     assert all('run' in st or st['uses'].split('@')[0] in ('actions/checkout','actions/upload-artifact','actions/download-artifact') for st in jobs['sign']['steps']),'signing job: no setup actions'
 WORKFLOWS={'heltec-v2-rx-only.yml':'fbf3af64a87be3822246c0adc17ba3cb5ec42c1ddb725c455153f8fd4ea7a563',   # file -> sha256 of the reviewed content
+           'sign-recovery-beta4.yml':'a46ce7061ed2b9cd40d02d56c454cf12a96d89f59621f70c97452c238e47ecd3',
            'release-control.yml':'1f2e0f83792c46279bc82b5fa6bbd4d0fc97ea5ecb34ba6b2021f726bb1890bf',
            # Matter checks (pull requests): contents read, no secrets, no artifact; the placeholder identity only
            'matter.yml':'bf4ede81add9bbe08432924a7f4c1c4b71f930870768531e11e7c8f2d499a613'}

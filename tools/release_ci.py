@@ -388,10 +388,16 @@ def firmware_pubkey():
 
 
 def sign(dist, secret):
+    texts = [(d, (d / 'manifest.txt').read_text()) for d, _ in release_infos(dist)]
+    sigs = sign_manifests([text for _, text in texts], secret)
+    for (d, _), sig in zip(texts, sigs): (d / 'manifest.sig').write_text(sig + '\n')
+    return sigs[-1]
+
+
+def sign_manifests(texts, secret):
     """The private key exists only inside this call: in a 0600 file in a 0700 directory, removed in every case. A release
     directory: every variant's manifest, with the one key."""
     if not secret or 'PRIVATE KEY-----' not in secret: fail('signing key missing: the protected environment did not provide ORCON_OTA_SIGNING_KEY')
-    texts = [(d, (d / 'manifest.txt').read_text()) for d, _ in release_infos(dist)]
     sigs = []
     tmp = tempfile.mkdtemp(prefix='orcon-sign-')
     try:
@@ -402,14 +408,13 @@ def sign(dist, secret):
         pub = subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-outform', 'DER'], capture_output=True)
         if pub.returncode: fail('signing key unreadable (no passphrase-protected or malformed keys)')
         if pub.stdout != pubkey_der(firmware_pubkey()): fail('signing key does not match src/ota_pubkey.h: boards would refuse this release')
-        for d, text in texts:
+        for text in texts:
             r = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key)], input=text.encode(), capture_output=True)
             if r.returncode or not r.stdout: fail('signing failed')
-            sigs.append((d, r.stdout.hex()))
+            sigs.append(r.stdout.hex())
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    for d, sig in sigs: (d / 'manifest.sig').write_text(sig + '\n')
-    return sigs[-1][1]
+    return sigs
 
 
 def verify_signature(text, sig_hex):
