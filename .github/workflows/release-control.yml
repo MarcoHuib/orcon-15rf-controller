@@ -432,11 +432,14 @@ jobs:
           cd publish
           if [ "$RANK" -gt "$TOP" ]; then
             if ! gh release view channel-beta --repo "$REPO" > /dev/null 2>&1; then
-              gh release create channel-beta --repo "$REPO" --prerelease --target "$SHA" --title "Beta-kanaal (update-index)" --notes "De update-index van het beta-kanaal. De firmware staat in de releases zelf."
+              gh release create channel-beta --repo "$REPO" --prerelease --latest=false --target "$SHA" --title "Beta-kanaal (update-index)" --notes "De update-index van het beta-kanaal. De firmware staat in de releases zelf."
             fi
+            mkdir -p "$RUNNER_TEMP/channel-check"
             for f in orcon-update.json orcon-update-matter.json; do
               if [ -f "$f" ]; then
                 gh release upload channel-beta --repo "$REPO" --clobber -- "$f"
+                gh release download channel-beta --repo "$REPO" --pattern "$f" --dir "$RUNNER_TEMP/channel-check"
+                cmp -- "$f" "$RUNNER_TEMP/channel-check/$f"
               fi
             done
           fi
