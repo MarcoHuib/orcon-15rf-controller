@@ -161,7 +161,8 @@ try:
         code = rc.main(['next', '--newest', '1000001', '--channel', 'beta',
                         '--candidate-from=v1.1.0-beta.1', '--', 'minor'])
     assert code == 0 and 'pre=3\ntag=v1.1.0-beta.3\n' in out.getvalue()
-    for actual, expected, code in [([], 'v1.1.0-beta.3', 0), (['v1.1.0-beta.3'], 'v1.1.0-beta.3', 1)]:
+    for actual, expected, code in [([], 'v1.1.0-beta.3', 0), (['v1.1.0-beta.3'], 'v1.1.0-beta.3', 1),
+                                   (['v1.2.0-beta.1'], 'v1.1.0-beta.3', 1)]:
         stdout = io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
             assert rc.main(['next', 'minor', '--newest', '1000001', '--channel', 'beta',

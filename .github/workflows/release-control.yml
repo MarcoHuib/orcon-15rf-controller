@@ -378,6 +378,8 @@ jobs:
           NUMBER: ${{ needs.prepare.outputs.number }}
           PRE: ${{ needs.prepare.outputs.pre }}
           SHA: ${{ github.sha }}
+          RANK: ${{ needs.prepare.outputs.rank }}
+          EXPECTED_TAG: ${{ inputs.expected_tag }}
         run: |
           {
             git ls-remote --tags "https://github.com/${REPO}.git" | cut -f2 | sed -n 's#^refs/tags/##p' | sed 's/\^{}$//'
@@ -394,6 +396,11 @@ jobs:
             fi
           fi
           top="$(awk '/^v?(0|[1-9][0-9]?[0-9]?)[.](0|[1-9][0-9]?[0-9]?)[.](0|[1-9][0-9]?[0-9]?)(-beta[.][1-9][0-9]?)?$/ { t = $0; sub(/^v/, "", t); split(t, a, "-beta."); split(a[1], p, "."); r = (p[1] * 1000000 + p[2] * 1000 + p[3]) * 100 + (a[2] == "" ? 100 : a[2]); if (r > m) m = r } END { print m + 0 }' "$RUNNER_TEMP/tags.txt")"
+          if [ -n "$EXPECTED_TAG" ]; then
+            if [ "$top" -ge "$RANK" ]; then
+              echo "::error::$TAG would not advance the beta channel"; exit 1
+            fi
+          fi
           echo "top=$top" >> "$GITHUB_OUTPUT"
           gh api -X POST "repos/${REPO}/git/refs" -f "ref=refs/tags/${TAG}" -f "sha=${SHA}" > /dev/null
       - name: Draft release, check its files, then publish (a beta as a pre-release, never "latest")

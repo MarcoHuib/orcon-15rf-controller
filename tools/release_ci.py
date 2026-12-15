@@ -505,6 +505,11 @@ def verify_variant(dist, info, harness_bin, official, notes, release):
     if beta:
         code, v = harness(harness_bin, 'bundle', bundles[0], sha256(raw[nl + 1:]), 0, 0, 0)
         if v != 'beta-disabled': fail(f'a board without the beta channel must refuse a beta: {v}')
+    if (info['version'], pre) == (1001000, 3):
+        code, v = harness(harness_bin, 'bundle', bundles[0], sha256(fw), 1001000, 2, 1)
+        if code or v != 'ACCEPTED': fail(f'beta 2 cannot install this beta 3 bundle: {v}')
+        code, v = harness(harness_bin, 'index', dist / index, bundles[0], 1001000, variant, 2, 1)
+        if code or v != 'NEWER': fail(f'beta 2 is not offered this beta 3 index: {v}')
     code, v = harness(harness_bin, 'index', dist / index, bundles[0], 0, variant, 0, beta)
     if code or v != 'NEWER': fail(f'device update check refuses the index: {v}')
     code, v = harness(harness_bin, 'index', dist / index, bundles[0], info['version'], variant, pre, beta)
@@ -657,6 +662,9 @@ def main(argv=None):
             n, pre = next_release(a.kind, int(a.newest), a.channel, [*a.betas.split(), 'v1.1.0-beta.2'], a.candidate_from)
             if a.expected_tag and release_tag(n, pre) != a.expected_tag:
                 fail(f'expected {a.expected_tag}, but repository history selects {release_tag(n, pre)}')
+            if a.expected_tag and any(release_rank(*v) >= release_rank(n, pre)
+                                      for v in filter(None, map(parse_release_tag, a.betas.split()))):
+                fail(f'{a.expected_tag} would not advance the beta channel')
             clean_notes(a.notes)   # refused here, before anything is built
             if a.candidate_from: print('Test candidate: verified workflow artifact only, no publication', file=sys.stderr)
             print(f'newest stable tag or release v{semver_text(int(a.newest))}, {a.kind} {a.channel}: {release_tag(n, pre)}', file=sys.stderr)
