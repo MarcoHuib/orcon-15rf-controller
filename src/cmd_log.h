@@ -13,6 +13,7 @@ namespace cmdlog {
 
 struct Put {   // one bounded JSON text: any overflow makes it unusable, never truncated
     char* b; size_t cap, n = 0; bool ok = true;
+    Put(char* buf, size_t size) : b(buf), cap(size) {}   // C++11 (PlatformIO): no aggregate init with default members
     void operator()(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
         if (!ok) return;
         va_list a; va_start(a, fmt);
