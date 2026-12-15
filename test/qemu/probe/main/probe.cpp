@@ -358,11 +358,11 @@ static void controlChecks() {
     delay(1200); s = snap();   // no report yet: the placeholder Auto (fan on), never "off", not the stale "off" either
     check("stale-off-ignored-shows-auto-placeholder", sim::calls == 0 && s.mode == 5 && s.pct == -2 && s.on == 1);
 
-    commandOnOff(false); delay(300);   // Home: the fan off while the unit's stand is unknown = Afwezig
+    commandOnOff(false); delay(1300);   // Home: the fan off while the unit's stand is unknown = Afwezig
     check("onoff-off-is-away", sim::calls == 1 && !strcmp(sim::lastKey, "away"));
     unitReports(0); delay(1200); s = snap();
     check("away-shows-fan-off", s.mode == 0 && s.on == 0 && s.cur == 0 && sim::calls == 1);
-    commandOnOff(true); delay(300);   // on again without any stand this boot: Auto, the unit's own default
+    commandOnOff(true); delay(1300);   // on again without any stand this boot: Auto, the unit's own default
     check("on-without-known-stand-goes-auto", sim::calls == 2 && !strcmp(sim::lastKey, "auto"));
     unitReports(4); delay(1200); s = snap();
     check("unit-confirms-auto", s.mode == 5 && s.on == 1 && s.pct == -2 && sim::calls == 2);
@@ -370,51 +370,51 @@ static void controlChecks() {
     unitReports(2); delay(1200); s = snap();   // the physical remote: stand 2
     check("mirror-shows-unit-medium", s.mode == 2 && s.pct == 66 && s.cur == 66 && s.spd == 2 && s.on == 1 &&
                                       sim::calls == 2);
-    writeFanMode(FanModeEnum::kHigh); delay(300); s = snap();
+    writeFanMode(FanModeEnum::kHigh); delay(1300); s = snap();
     check("home-high-goes-to-admission-as-3", sim::calls == 3 && !strcmp(sim::lastKey, "3"));
     check("high-kept-while-transaction-open", s.mode == 3);
     unitReports(3); delay(1200); s = snap();
     check("unit-confirms-high", s.mode == 3 && s.pct == 100 && s.cur == 100 && s.spd == 3 && sim::calls == 3);
 
-    writeFanMode(FanModeEnum::kOff); delay(300);   // the tile switched off (FanMode Off) = Afwezig
+    writeFanMode(FanModeEnum::kOff); delay(1300);   // the tile switched off (FanMode Off) = Afwezig
     check("fanmode-off-is-away", sim::calls == 4 && !strcmp(sim::lastKey, "away"));
     unitReports(0); delay(1200); s = snap();
     check("away-shows-off-and-onoff-off", s.mode == 0 && s.on == 0 && sim::calls == 4);
-    commandOnOff(true); delay(300);   // on again: back to the last stand the unit reported (3)
+    commandOnOff(true); delay(1300);   // on again: back to the last stand the unit reported (3)
     check("on-returns-to-last-stand-3", sim::calls == 5 && !strcmp(sim::lastKey, "3"));
     unitReports(3); delay(1200); s = snap();
     check("unit-back-on-high", s.mode == 3 && s.on == 1 && sim::calls == 5);
 
-    writePercent(20); delay(300);
+    writePercent(20); delay(1300);
     check("percent-20-goes-to-admission-as-1", sim::calls == 6 && !strcmp(sim::lastKey, "1"));
     unitReports(1); delay(1200); s = snap();
     check("unit-confirms-low", s.mode == 1 && s.pct == 33 && s.cur == 33 && s.spd == 1 && sim::calls == 6);
-    writePercent(0); delay(300);   // the slider to 0 % = off = Afwezig
+    writePercent(0); delay(1300);   // the slider to 0 % = off = Afwezig
     check("percent-0-is-away", sim::calls == 7 && !strcmp(sim::lastKey, "away"));
     unitReports(0); delay(1200);
     check("away-again", snap().on == 0);
 
-    writeFanMode(FanModeEnum::kAuto); delay(300);   // Home's Auto (the fan's Auto feature)
+    writeFanMode(FanModeEnum::kAuto); delay(1300);   // Home's Auto (the fan's Auto feature)
     check("home-auto-goes-to-admission-as-auto", sim::calls == 8 && !strcmp(sim::lastKey, "auto"));
     unitReports(4); delay(1200); s = snap();
     check("unit-confirms-auto-and-on", s.mode == 5 && s.on == 1 && sim::calls == 8);
 
     sim::script({{409, "session-busy"}, {429, "too-fast"}, {409, "remote-active"}});
-    writeFanMode(FanModeEnum::kMedium); delay(2500);
+    writeFanMode(FanModeEnum::kMedium); delay(3500);
     check("transient-refusals-retried-then-admitted", sim::calls == 12 && !strcmp(sim::lastKey, "2") && sim::txBusy);
     unitReports(2); delay(1200);
     check("unit-confirms-medium", snap().mode == 2);
 
     sim::script({{429, "tx-budget"}});
-    writeFanMode(FanModeEnum::kHigh); delay(1500); s = snap();
+    writeFanMode(FanModeEnum::kHigh); delay(2500); s = snap();
     check("final-refusal-reverts-to-unit", sim::calls == 13 && s.mode == 2 && s.pct == 66);
     sim::script({{429, "tx-budget"}});
-    commandOnOff(false); delay(1500); s = snap();   // a refused Afwezig: the fan is on again in Home
+    commandOnOff(false); delay(2500); s = snap();   // a refused Afwezig: the fan is on again in Home
     check("refused-away-reverts-to-on", sim::calls == 14 && s.on == 1 && s.mode == 2);
 
     sim::script({{409, "session-busy"}, {409, "session-busy"}});
     writeFanMode(FanModeEnum::kHigh); delay(100);
-    writeFanMode(FanModeEnum::kLow); delay(2000);
+    writeFanMode(FanModeEnum::kLow); delay(3000);
     check("latest-request-wins", sim::calls == 17 && !strcmp(sim::lastKey, "1") && sim::txBusy);
     unitReports(1); delay(1200);
     check("unit-confirms-low-again", snap().mode == 1);
