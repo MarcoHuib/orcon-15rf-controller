@@ -658,8 +658,12 @@ def main(argv=None):
     try:
         if a.cmd == 'next':
             if not re.fullmatch(r'0|[1-9][0-9]{0,8}', a.newest, re.ASCII): fail(f'newest version {a.newest!r}: not a release number')
-            # Beta 2 was distributed as a signed Actions artifact without a public tag.
-            n, pre = next_release(a.kind, int(a.newest), a.channel, [*a.betas.split(), 'v1.1.0-beta.2'], a.candidate_from)
+            # Beta 2 was distributed without a public tag. Once beta 3 is in use, beta 4 is reserved for recovery.
+            betas = a.betas.split()
+            beta3_reached = any(n == 1001000 and pre >= 3 for n, pre in
+                                filter(None, map(parse_release_tag, [*betas, a.candidate_from])))
+            deployed = 'v1.1.0-beta.4' if beta3_reached else 'v1.1.0-beta.2'
+            n, pre = next_release(a.kind, int(a.newest), a.channel, [*betas, deployed], a.candidate_from)
             if a.expected_tag and release_tag(n, pre) != a.expected_tag:
                 fail(f'expected {a.expected_tag}, but repository history selects {release_tag(n, pre)}')
             if a.expected_tag and any(release_rank(*v) >= release_rank(n, pre)

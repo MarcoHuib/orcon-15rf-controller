@@ -292,4 +292,6 @@ Matter-variant voor bèta bouwt met native HomeKit, Matter Lite, begrensde pools
 
 Recovery-bèta 4 is een afzonderlijk herstelbeeld uit de bèta-2-bron. De private Actions-build bereidt het
 ongetekend voor. Het blijft buiten de openbare release en het automatische updatekanaal. De definitieve
-handtekeningcontrole en eventueel herstel volgen alleen bij afzonderlijke autorisatie.
+handtekeningcontrole en eventueel herstel volgen alleen bij afzonderlijke autorisatie. De versieplanner
+reserveert v1.1.0-beta.4 voor herstel zodra bèta 3 in gebruik is. De volgende openbare bèta van v1.1.0
+is daardoor minimaal bèta 5.
