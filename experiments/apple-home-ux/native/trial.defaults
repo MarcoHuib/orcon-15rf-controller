@@ -1,0 +1,3 @@
+# Trial-only dry-run candidate (build.sh candidate, trial_guard.cpp). Only this profile uses these options.
+# Keep the bootloader's RTC watchdog running into the app until trial_guard.cpp arms the dry-run deadline.
+CONFIG_BOOTLOADER_WDT_DISABLE_IN_USER_CODE=y

@@ -147,11 +147,20 @@ inline const char* updateBootRefusal(const UpdateBootAsk& a) {   // nullptr: res
     if (a.sessionBusy) return "session-busy";                    // a read/pair session or an RF command in flight
     return nullptr;
 }
+inline const char* combinedMaintenanceRefusal(bool alreadyInMaintenance, const UpdateBootAsk& a) {
+    if (alreadyInMaintenance) return "already-in-maintenance";
+    if (a.jobBusy || a.restartPending) return "update-busy";
+    if (a.trialBoot) return "confirm-running-image-first";
+    if (a.matterBusy) return "matter-busy";
+    if (a.sessionBusy) return "session-busy";
+    return nullptr;
+}
 static const uint32_t UPDATE_BOOT_MAX_MS = 600000;   // Matter is off for at most 10 minutes
 static const uint32_t UPDATE_BOOT_REST_MS = 60000;   // after a check without a newer release (the page shows why)
 // In the update boot: back to the normal start with Matter now? Never during a download, its restart or an RF command.
-inline bool updateBootDone(uint32_t sinceBootMs, bool checked, bool newer, uint32_t checkedAtMs, bool busy) {
+inline bool updateBootDone(uint32_t sinceBootMs, bool checked, bool newer, uint32_t checkedAtMs, bool busy, bool cancelled = false) {
     if (busy) return false;
+    if (cancelled) return true;
     if (sinceBootMs >= UPDATE_BOOT_MAX_MS) return true;
     return checked && !newer && sinceBootMs - checkedAtMs >= UPDATE_BOOT_REST_MS;
 }

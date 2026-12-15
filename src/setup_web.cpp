@@ -4,9 +4,14 @@
 // directly: TX builds use the existing orcon::setMode/setTimer/startPairing, and
 // ORCON_WEB_CONTROL builds use the txpoc control layer (one transaction per action).
 #include "setup_web.h"
+#ifndef ORCON_TRIAL_RF_STARTS   // trial-only images: RF starts per boot (1; 2 or, final validation, 10)
+#define ORCON_TRIAL_RF_STARTS 1
+#endif
+#include "slow_ram.h"
 #include "setup_flow.h"
 #include "remote_profiles.h"
 #include "rf_console.h"
+#include "cmd_log.h"
 #include "config.h"
 #include "net.h"
 #include "fw_update_esp.h"
@@ -73,8 +78,20 @@ static ramses::DeviceId g_learnedFan;                     // pairing result to p
 #endif
 // The one JSON response buffer of the web server: every route runs in the loop task's handleClient(), one at a time,
 // and send() has copied it to lwIP before the next one starts (also net.cpp /api/state, via responseBuffer()).
-static char     g_out[3072];
-static rfcon::Ring g_con;                     // live RF console (loop task only)
+static char     g_out[3072] ORCON_SLOW_BSS;
+static rfcon::Ring g_con ORCON_SLOW_DATA;                     // live RF console (loop task only)
+#if ORCON_NATIVE_PROBE && ORCON_TX_POC
+// Beta 3's long-term diagnostics (GET /api/remote/log): the last 32 commands with their source, admission and outcome,
+// and the unit's own changes. RAM only, no IDs (loop task only).
+static cmdlog::Log g_cmdLog;
+static uint32_t    g_cmdAccepted = 0;   // the controller's acceptedMs of the pending command
+static void logCmd(uint8_t src, uint8_t k, int code, const char* e) {
+    const uint32_t now = millis();
+    if (code == 202 && g_cmdLog.pending()) g_cmdLog.finish(now, "superseded");
+    g_cmdLog.add(now, src, k < K_N ? KEY_NAME[k] : "?", code, e);
+    if (code == 202) g_cmdAccepted = txpoc::controller().status().acceptedMs;
+}
+#endif
 
 struct Out {
     size_t n = 0; bool ok = true;
@@ -123,6 +140,7 @@ static webauth::Throttle g_throttle;
 static webauth::Cred     g_cred;
 static bool              g_credSet = false;
 static bool              g_credUnreadable = false;   // a stored password that cannot be read: never "none" (fail closed)
+bool ownerWebReady() { return g_credSet && !g_credUnreadable; }
 static webauth::Session* currentSession() {
     char sid[33];
     if (!webauth::cookieSid(g_srv->header("Cookie").c_str(), sid)) return nullptr;
@@ -626,6 +644,10 @@ static int ctlAdmit(uint8_t k, uint32_t request, const char*& e, uint32_t& waitM
     // RF test image: refuse cleanly once the RF backend has used its per-boot packets.
     if(txpoc::rfTxStarts()>=ORCON_TX_MAX_PER_BOOT){e="tx-limit-reached";return 409;}
 #endif
+#if ORCON_TRIAL_ONLY
+    static_assert(ORCON_TRIAL_RF_STARTS >= 1 && ORCON_TRIAL_RF_STARTS <= 10, "a trial sends at most 10 times");
+    if(txpoc::rfTxStarts()>=ORCON_TRIAL_RF_STARTS){e="tx-limit-reached";return 409;}   // RF starts per trial boot (Codex R10-01)
+#endif
     if((waitMs=txpoc::budgetWaitMs(1,MODE_ONAIR))){e="tx-budget";return 429;}
     switch (txpoc::controller().submitCtl(modeOfKey(k), tail, orcon::ids(),
                                           true, txpoc::rxReady(), identityClear, millis(), request)) {
@@ -656,6 +678,9 @@ static void handleRemoteSend() {
     if (!d["minutes"].isNull()) { fail(400, "bad-minutes"); return; }
     const char* e; uint32_t w;
     const int code = ctlAdmit(k, d["request"].as<uint32_t>(), e, w);
+#if ORCON_NATIVE_PROBE
+    logCmd(cmdlog::WEB, k, code, e);
+#endif
     if (code == 200 || code == 202) remoteBody(code);
     else if (w) failRetry(code, e, w);
     else fail(code, e);
@@ -689,6 +714,9 @@ static void handleSiri() {
     const char* what = k == K_AUTO ? "automatisch" : k == K_AWAY ? "afwezig" : k == K_1 ? "stand 1" : k == K_2 ? "stand 2" : "stand 3";
     const char* e; uint32_t w;
     const int code = ctlAdmit(k, 0, e, w);   // 0: no page sequence; every Siri request is a new command
+#if ORCON_NATIVE_PROBE
+    logCmd(cmdlog::SIRI, k, code, e);
+#endif
     char t[112];
     if (code == 202) snprintf(t, sizeof(t), "De ventilatie gaat naar %s.", what);
     else if (!strcmp(e, "unit-already-in-mode")) { snprintf(t, sizeof(t), "De ventilatie staat al op %s.", what); siriSay(200, t); return; }
@@ -879,7 +907,7 @@ static void consoleTick(uint32_t now) {
 // RAM only: nothing is written to flash; the IDs are unmasked.
 static const uint8_t CAP_N = 8;
 struct Captured { uint32_t ms = 0, seq = 0; int16_t rssi = 0; ramses::Frame f; };
-static Captured g_cap[CAP_N];
+static Captured g_cap[CAP_N] ORCON_SLOW_DATA;
 static uint8_t  g_capHead = 0, g_capCount = 0;
 static uint32_t g_capTotal = 0;
 static void captureFrame(const ramses::Frame& f, uint32_t seq, int16_t rssi) {
@@ -1017,7 +1045,7 @@ static void handlePassword() {   // change, while logged in: the current passwor
 // file opens with the passphrase; only then is the public key registered. The private key itself is
 // wiped right after encryption and never stored.
 static uint8_t g_pendQ[ownerkey::PUB_LEN];
-static char    g_pendPem[ownerkey::PEM_MAX];
+static char    g_pendPem[ownerkey::PEM_MAX] ORCON_SLOW_BSS;
 static char    g_pendFp[15] = "";
 static bool    g_pend = false;
 static void dropPending() { ownerkey::wipe(g_pendPem, sizeof(g_pendPem)); ownerkey::wipe(g_pendQ, sizeof(g_pendQ)); g_pendFp[0] = 0; g_pend = false; }
@@ -1215,6 +1243,15 @@ void begin(WebServer& s) {
 #else
     s.on("/api/remote/send",  HTTP_POST, handleRemoteSend);
     s.on("/api/remote/state", HTTP_GET,  handleRemoteState);
+#if ORCON_NATIVE_PROBE && ORCON_TX_POC
+    s.on("/api/remote/log",   HTTP_GET,  [] {   // beta 3 diagnostics: owner only, read only
+        if (!authorize(false, true)) return;
+        const size_t n = g_cmdLog.json(g_out, sizeof(g_out), millis());
+        g_srv->sendHeader("Cache-Control", "no-store");
+        if (!n) { g_srv->send(500, "application/json", "{\"error\":\"response-too-large\"}"); return; }
+        g_srv->send(200, "application/json", g_out);
+    });
+#endif
 #endif
 #if ORCON_SIRI
     s.on("/api/siri",         HTTP_POST, handleSiri);
@@ -1347,6 +1384,25 @@ void tick(uint32_t now) {
 #endif
     g_pair.tick(now, pairDone(), pairFan());
     g_cmd.tick(now);
+#if ORCON_NATIVE_PROBE && ORCON_TX_POC
+    {   // the pending command's outcome, then what changed without a command of ours (RAM only)
+        const txpoc::Status& st = txpoc::controller().status();
+        const char* c = ctlConfirm(st);
+        if (g_cmdLog.pending() && (st.acceptedMs != g_cmdAccepted || (strcmp(c, "pending") && strcmp(c, "none"))))
+            g_cmdLog.finish(now, st.acceptedMs != g_cmdAccepted ? "superseded" : c);
+        const orcon::State& os = orcon::state();
+        static orcon::Mode lastMode = orcon::Mode::Unknown;
+        static uint32_t lastRemote = 0;
+        if (os.remoteMs && os.remoteMs != lastRemote) {
+            if (lastRemote) g_cmdLog.observe(now, cmdlog::REMOTE, orcon::modeName(os.remoteMode));
+            lastRemote = os.remoteMs;
+        }
+        if (os.mode != orcon::Mode::Unknown && os.mode != lastMode) {
+            if (lastMode != orcon::Mode::Unknown) g_cmdLog.observe(now, cmdlog::UNIT, orcon::modeName(os.mode));
+            lastMode = os.mode;
+        }
+    }
+#endif
 }
 
 #if ORCON_WEB_CONTROL
@@ -1359,15 +1415,30 @@ bool takeLearnedFan(ramses::DeviceId& out) {
 
 // Matter (idf/components/orcon_matter) switches the unit through the same admission as the web page and
 // Siri, in ctlAdmit: update, unit, sessions, profile, identity, RF budget, the controller's own rules. Loop task only.
-int matterControl(const char* key, const char*& e, uint32_t& waitMs) {
+static int bridgeControl(const char* key, const char*& e, uint32_t& waitMs, uint8_t src) {
 #if ORCON_TX_POC
     const uint8_t k = keyFromName(key);
-    if (k == K_NONE || k == K_TIMER) { e = "bad-key"; waitMs = 0; return 400; }   // five functions, as Siri
-    return ctlAdmit(k, 0, e, waitMs);   // 0: no page sequence; like Siri every Matter request is a new command
+    const int code = k == K_NONE || k == K_TIMER ? (e = "bad-key", waitMs = 0, 400)   // five functions, as Siri
+                                                 : ctlAdmit(k, 0, e, waitMs);   // 0: no page sequence; every request is new
+#if ORCON_NATIVE_PROBE
+    logCmd(src, k, code, e);
 #else
-    (void)key; e = "tx-unavailable"; waitMs = 0; return 501;
+    (void)src;
+#endif
+    return code;
+#else
+    (void)key; (void)src; e = "tx-unavailable"; waitMs = 0; return 501;
 #endif
 }
+void cmdTotals(unsigned& commands, unsigned& refused) {
+#if ORCON_NATIVE_PROBE && ORCON_TX_POC
+    commands = unsigned(g_cmdLog.total()); refused = g_cmdLog.refused();
+#else
+    commands = refused = 0;
+#endif
+}
+int matterControl(const char* key, const char*& e, uint32_t& waitMs) { return bridgeControl(key, e, waitMs, cmdlog::MATTER); }
+int homekitControl(const char* key, const char*& e, uint32_t& waitMs) { return bridgeControl(key, e, waitMs, cmdlog::HOMEKIT); }
 uint8_t matterUnitMode(bool& txBusy) {   // the selected unit's own last report (31D9), 0xFF when none
 #if ORCON_TX_POC
     txBusy = txpoc::controller().status().busy;

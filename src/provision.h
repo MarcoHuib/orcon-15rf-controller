@@ -140,5 +140,8 @@ bool sentinelOwn(SentinelFlash&);
 State withSentinel(State nvs, SentinelRead r, const Sentinel& s);
 uint32_t crc32(const uint8_t* p, size_t n);
 bool resume(ResetOps&);    // at boot, before anything reads NVS: true = nothing pending or completed now;
+// A trial-only dry run (ota_signed.cpp) decides with exactly one marker read and never runs the reset: only Absent
+// starts it; Set and Unreadable both leave the reset to the previous image (Codex R4-01).
+bool trialMayStart(ResetOps&);
                            // false = not done (also an unreadable marker): do not start normally
 }  // namespace provision

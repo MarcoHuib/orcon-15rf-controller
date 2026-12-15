@@ -15,6 +15,7 @@ const char* ssidName();
 bool        apMode();
 bool        wifiConnected();  // station mode and associated with the configured network
 void        wifiDiag(char* out, size_t n);   // /api/diag: "wifi":{signal, address, outages, last reason},
+uint32_t    wifiOutages();    // Wi-Fi outages since boot (beta 3 hourly history)
 bool        maskIds();        // privacy setting: mask device IDs in the UI
 void        restartSoon();    // reboot after the HTTP reply has gone out
 bool        restartQueued();  // a restart is scheduled (no new update may start then)
@@ -30,4 +31,6 @@ const char* wifiTestState();  // idle|testing|connected|wrong-password|not-found
 const char* wifiTestIp();
 const char* storedSsid();
 bool        ensureOwnIdentity();   // a random radio identity at the first pairing (control image)
+void        showHapPairCode(const char* code); // probe-only OLED, nullptr clears it
+void        showHapPairPrompt(bool show);
 }

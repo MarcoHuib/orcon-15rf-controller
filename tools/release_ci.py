@@ -388,10 +388,16 @@ def firmware_pubkey():
 
 
 def sign(dist, secret):
+    texts = [(d, (d / 'manifest.txt').read_text()) for d, _ in release_infos(dist)]
+    sigs = sign_manifests([text for _, text in texts], secret)
+    for (d, _), sig in zip(texts, sigs): (d / 'manifest.sig').write_text(sig + '\n')
+    return sigs[-1]
+
+
+def sign_manifests(texts, secret):
     """The private key exists only inside this call: in a 0600 file in a 0700 directory, removed in every case. A release
     directory: every variant's manifest, with the one key."""
     if not secret or 'PRIVATE KEY-----' not in secret: fail('signing key missing: the protected environment did not provide ORCON_OTA_SIGNING_KEY')
-    texts = [(d, (d / 'manifest.txt').read_text()) for d, _ in release_infos(dist)]
     sigs = []
     tmp = tempfile.mkdtemp(prefix='orcon-sign-')
     try:
@@ -402,14 +408,13 @@ def sign(dist, secret):
         pub = subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-outform', 'DER'], capture_output=True)
         if pub.returncode: fail('signing key unreadable (no passphrase-protected or malformed keys)')
         if pub.stdout != pubkey_der(firmware_pubkey()): fail('signing key does not match src/ota_pubkey.h: boards would refuse this release')
-        for d, text in texts:
+        for text in texts:
             r = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key)], input=text.encode(), capture_output=True)
             if r.returncode or not r.stdout: fail('signing failed')
-            sigs.append((d, r.stdout.hex()))
+            sigs.append(r.stdout.hex())
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    for d, sig in sigs: (d / 'manifest.sig').write_text(sig + '\n')
-    return sigs[-1][1]
+    return sigs
 
 
 def verify_signature(text, sig_hex):
@@ -505,6 +510,11 @@ def verify_variant(dist, info, harness_bin, official, notes, release):
     if beta:
         code, v = harness(harness_bin, 'bundle', bundles[0], sha256(raw[nl + 1:]), 0, 0, 0)
         if v != 'beta-disabled': fail(f'a board without the beta channel must refuse a beta: {v}')
+    if (info['version'], pre) == (1001000, 3):
+        code, v = harness(harness_bin, 'bundle', bundles[0], sha256(fw), 1001000, 2, 1)
+        if code or v != 'ACCEPTED': fail(f'beta 2 cannot install this beta 3 bundle: {v}')
+        code, v = harness(harness_bin, 'index', dist / index, bundles[0], 1001000, variant, 2, 1)
+        if code or v != 'NEWER': fail(f'beta 2 is not offered this beta 3 index: {v}')
     code, v = harness(harness_bin, 'index', dist / index, bundles[0], 0, variant, 0, beta)
     if code or v != 'NEWER': fail(f'device update check refuses the index: {v}')
     code, v = harness(harness_bin, 'index', dist / index, bundles[0], info['version'], variant, pre, beta)
@@ -630,7 +640,7 @@ def main(argv=None):
     s = p.add_subparsers(dest='cmd', required=True)
     nx = s.add_parser('next'); nx.add_argument('kind'); nx.add_argument('--newest', required=True); nx.add_argument('--notes', default='')
     nx.add_argument('--channel', default='stable'); nx.add_argument('--betas', default='')
-    nx.add_argument('--candidate-from', default='')
+    nx.add_argument('--candidate-from', default=''); nx.add_argument('--expected-tag', default='')
     so = s.add_parser('source')
     for k in ('repo', 'ref', 'event', 'default-branch', 'sha', 'head'): so.add_argument('--' + k, required=True)
     pk = s.add_parser('packages'); pk.add_argument('--list', required=True)
@@ -653,7 +663,17 @@ def main(argv=None):
     try:
         if a.cmd == 'next':
             if not re.fullmatch(r'0|[1-9][0-9]{0,8}', a.newest, re.ASCII): fail(f'newest version {a.newest!r}: not a release number')
-            n, pre = next_release(a.kind, int(a.newest), a.channel, a.betas.split(), a.candidate_from)
+            # Beta 2 was distributed without a public tag. Once beta 3 is in use, beta 4 is reserved for recovery.
+            betas = a.betas.split()
+            beta3_reached = any(n == 1001000 and pre >= 3 for n, pre in
+                                filter(None, map(parse_release_tag, [*betas, a.candidate_from])))
+            deployed = 'v1.1.0-beta.4' if beta3_reached else 'v1.1.0-beta.2'
+            n, pre = next_release(a.kind, int(a.newest), a.channel, [*betas, deployed], a.candidate_from)
+            if a.expected_tag and release_tag(n, pre) != a.expected_tag:
+                fail(f'expected {a.expected_tag}, but repository history selects {release_tag(n, pre)}')
+            if a.expected_tag and any(release_rank(*v) >= release_rank(n, pre)
+                                      for v in filter(None, map(parse_release_tag, a.betas.split()))):
+                fail(f'{a.expected_tag} would not advance the beta channel')
             clean_notes(a.notes)   # refused here, before anything is built
             if a.candidate_from: print('Test candidate: verified workflow artifact only, no publication', file=sys.stderr)
             print(f'newest stable tag or release v{semver_text(int(a.newest))}, {a.kind} {a.channel}: {release_tag(n, pre)}', file=sys.stderr)

@@ -1,5 +1,5 @@
 set(srcs "orcon_matter.cpp" "orcon_matter_mdns_port.cpp" "orcon_matter_nvs.cpp" "arduino_matter_wraps.cpp" "orcon_matter_memweb.cpp"
-         "orcon_matter_creds.cpp" "orcon_matter_identity.cpp" "orcon_matter_pairing.cpp")
+         "orcon_matter_creds.cpp" "orcon_matter_identity.cpp" "orcon_matter_pairing.cpp" "orcon_matter_counters.cpp")
 if(CONFIG_ORCON_MATTER_HEAPMON)
     list(APPEND srcs "orcon_matter_heapmon.cpp")
 endif()
@@ -41,4 +41,12 @@ endif()
 if(CONFIG_ORCON_MATTER_SHARE_MDNS_PORT)
     # -u: nothing else needs this object, so without it the linker never pulls it from the component library
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=udp_bind" "-Wl,-u,__wrap_udp_bind")
+endif()
+
+if(ORCON_TRIAL_ONLY)   # experiments/apple-home-ux/native/trial_guard.cpp owns the confirmation wrap and always refuses
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCON_TRIAL_ONLY=1)
+endif()
+if(ORCON_NATIVE_PROBE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCON_NATIVE_PROBE=1)
+    target_include_directories(${COMPONENT_LIB} PRIVATE "../../../experiments/apple-home-ux/native")
 endif()

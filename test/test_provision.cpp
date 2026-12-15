@@ -298,6 +298,19 @@ int main() {
         for (Route r : ALL) if (r != Route::State) lockedOk = lockedOk && is(allow(r, k), "factory-reset-required");
         CHECK(lockedOk);
     }
+    {   // A dry run's boot (Codex R4-01): one marker read decides, and the reset itself never runs. A failed read
+        // followed by a readable pending marker must hold the trial without a second read and without any write.
+        struct Sequence : Flash {
+            std::vector<Marker> reads; size_t n = 0;
+            Marker marker() override { return n < reads.size() ? reads[n++] : Marker::Set; }
+        };
+        Sequence faulted; faulted.reads = {Marker::Unreadable, Marker::Set};
+        CHECK(!trialMayStart(faulted) && faulted.n == 1 && faulted.log.empty() && faulted.ns.size() == 6 && faulted.matter);
+        Sequence pending; pending.reads = {Marker::Set};
+        CHECK(!trialMayStart(pending) && pending.n == 1 && pending.log.empty() && pending.ns.size() == 6);
+        Sequence clear; clear.reads = {Marker::Absent, Marker::Set};
+        CHECK(trialMayStart(clear) && clear.n == 1 && clear.log.empty());
+    }
     printf("provision: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

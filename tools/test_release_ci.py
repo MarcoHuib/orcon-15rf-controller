@@ -160,7 +160,16 @@ try:
     with redirect_stdout(out), redirect_stderr(io.StringIO()):
         code = rc.main(['next', '--newest', '1000001', '--channel', 'beta',
                         '--candidate-from=v1.1.0-beta.1', '--', 'minor'])
-    assert code == 0 and 'pre=2\ntag=v1.1.0-beta.2\n' in out.getvalue()
+    assert code == 0 and 'pre=3\ntag=v1.1.0-beta.3\n' in out.getvalue()
+    for actual, expected, code in [([], 'v1.1.0-beta.3', 0), (['v1.1.0-beta.3'], 'v1.1.0-beta.3', 1),
+                                   (['v1.2.0-beta.1'], 'v1.1.0-beta.3', 1),
+                                   (['v1.1.0-beta.3'], 'v1.1.0-beta.4', 1),
+                                   (['v1.1.0-beta.3'], 'v1.1.0-beta.5', 0)]:
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+            assert rc.main(['next', 'minor', '--newest', '1000001', '--channel', 'beta',
+                            '--betas='+' '.join(actual), '--expected-tag='+expected]) == code
+        assert ('is_beta=true\nlatest=false\n' in stdout.getvalue()) == (code == 0)
     ok('test candidate: higher than the installed private beta and published history, public sequence intact')
 
     # ---- release source ----------------------------------------------------------------------------------------------

@@ -2,6 +2,9 @@
 // WiFi settings AND device IDs persist in NVS (Preferences).
 #include "net.h"
 #include "config.h"
+#if ORCON_NATIVE_PROBE
+#include "integrations.h"
+#endif
 #include "orcon.h"
 #include "orcon_log.h"
 #include "ramses_radio.h"
@@ -70,6 +73,10 @@ static DNSServer g_dns;                   // captive portal: every name points a
 static gesture::Gesture g_gesture;        // the PRG recovery menu (reset_gesture.h)
 static const char* g_msg[3] = {"", "", ""};   // a short OLED notice after a menu action
 static uint32_t g_msgUntil = 0;
+#if ORCON_NATIVE_PROBE && ORCON_HAP
+static char g_hapPairCode[11]{};
+static bool g_hapPairPrompt = false;
+#endif
 enum class WTest : uint8_t { Idle, Testing, Connected, WrongPassword, NotFound, Failed };
 static WTest    g_wt = WTest::Idle;       // the wizard's WiFi test (the AP stays up meanwhile)
 static uint32_t g_wtAt = 0;
@@ -105,6 +112,13 @@ static uint32_t g_cmdRejected = 0; // RX-only: refused /api/cmd requests
 // stay in NVS untouched, so an older image (A/B rollback) still finds them.
 // ---------------------------------------------------------------------------
 static void saveIds(uint8_t uc, uint32_t us, uint8_t fc, uint32_t fs);  // fwd
+// A trial-only dry run (ota_signed.cpp) writes nothing it shares with the previous image: a first-boot value it has
+// to generate (a RAMSES identity, the setup AP's password) lives in RAM for this boot only. In QEMU, on a state
+// without a stored identity, the rx-only candidate otherwise stored a new random one, which beta 2 then reads as its
+// own (MATTER-MEMORY-INTEGRATION.md, Codex R2-08).
+#ifndef ORCON_TRIAL_ONLY
+#define ORCON_TRIAL_ONLY 0
+#endif
 
 static void loadConfig() {
     prefs.begin("orcon", true);
@@ -145,7 +159,9 @@ static void loadConfig() {
     if (freshId) {                               // first boot: a random serial (a factory reset gets a new one)
         us = esp_random() & 0x3FFFFUL;          // 18-bit RAMSES serial space
         if (us == 0) us = 1;
+#if !ORCON_TRIAL_ONLY
         saveIds(uc, us, fc, fs);                 // lock the generated identity into NVS
+#endif
     }
 #endif
     (void)freshId;
@@ -527,6 +543,9 @@ static void oledGesture() {
 }
 #endif
 static void oledDraw() {
+#if ORCON_NATIVE_PROBE && ORCON_HAP
+    if (g_hapPairCode[0] || g_hapPairPrompt) g_oledPower.wake(millis());
+#endif
     oledTick();
 #if defined(BOARD_HELTEC_V2)
     if (!g_oledPower.awake()) return;  // no buffer transfers while the OLED is asleep
@@ -555,6 +574,15 @@ static void oledDraw() {
 #endif
 #if ORCON_OWNER_MODEL
     if (g_msgUntil || g_gesture.visible(millis())) { oledGesture(); return; }
+#if ORCON_NATIVE_PROBE && ORCON_HAP
+    if (g_hapPairCode[0] || g_hapPairPrompt) {
+        oled.clearBuffer();
+        oled.drawStr(0, 11, "HomeKit koppelen");
+        oled.drawStr(0, 26, g_hapPairPrompt ? "Druk kort op PRG" : g_hapPairCode);
+        oled.sendBuffer();
+        return;
+    }
+#endif
 #endif
     if (g_apMode) {   // the setup AP: exactly what someone standing at the board needs to connect
         char a[24], b[24], t[24] = "WiFi-instelmodus";
@@ -579,6 +607,18 @@ static void oledDraw() {
 }
 
 #if ORCON_OWNER_MODEL
+#if ORCON_NATIVE_PROBE && ORCON_HAP
+void showHapPairCode(const char* code) {
+    g_hapPairPrompt = false;
+    memset(g_hapPairCode, 0, sizeof(g_hapPairCode));
+    if (code) strlcpy(g_hapPairCode, code, sizeof(g_hapPairCode));
+    oledDraw();
+}
+void showHapPairPrompt(bool show) {
+    g_hapPairPrompt = show;
+    oledDraw();
+}
+#endif
 static void notice(const char* a, const char* b, const char* c, uint32_t ms) {
     g_msg[0] = a; g_msg[1] = b; g_msg[2] = c; g_msgUntil = millis() + ms; if (!g_msgUntil) g_msgUntil = 1;
     oledDraw();
@@ -599,7 +639,11 @@ static void prgPoll(uint32_t now) {
         case Action::None:
             if (g_gesture.visible(now) && now - drawn >= 200) { drawn = now; oledDraw(); }   // countdown
             return;
-        case Action::Wake: g_oledPower.wake(now); oledDraw(); return;
+        case Action::Wake:
+#if ORCON_NATIVE_PROBE && ORCON_HAP
+            if (integration_probe::confirmHapPairing()) return;
+#endif
+            g_oledPower.wake(now); oledDraw(); return;
         case Action::Cancelled: notice("Herstelmenu", "geannuleerd", "", 2000); return;
         default: break;
     }
@@ -617,11 +661,15 @@ static void prgPoll(uint32_t now) {
             eraseWifi(); ownerstore::armMode(ownerstore::Mode::WifiReset); notice("WiFi gewist", "herstart...", "", 5000); restartIn(1500);
             return;
         case Action::FactoryReset:
+#if ORCON_TRIAL_ONLY   // unreachable in a dry run (never settled, see above); the marker writer stays out of it (R4-01)
+            return;
+#else
             if (!ownerstore::requestFactoryReset()) { notice("Reset mislukt:", "opslaan niet gelukt", "probeer opnieuw", 6000); return; }
             setupweb::note(rfcon::WARN, "PRG-menu: fabrieksreset bevestigd");
             notice("Fabrieksreset", "herstart en wist", "niet uitschakelen", 8000);
             delay(1500); ESP.restart();                // blocking: no web request runs in between (Codex OWNER-13)
             return;
+#endif
         default: return;
     }
 }
@@ -707,7 +755,9 @@ static const char* apPassword() {
     esp_fill_random(r, sizeof(r));
     for (int i = 0; i < 12; ++i) g_apPass[i] = A[r[i] % 31];
     g_apPass[12] = 0;
+#if !ORCON_TRIAL_ONLY
     prefs.begin("orcon", false); prefs.putString("appw", g_apPass); prefs.end();   // once per device
+#endif
     return g_apPass;
 }
 static void startAp(bool only) {
@@ -1075,8 +1125,24 @@ void begin() {
     // A confirmed factory reset completes here, before anything reads NVS; interrupted, it resumes
     // at the next boot. Then a clean restart, so the device starts exactly as a new one.
     bool ran = false;
+#if ORCON_TRIAL_ONLY
+    // A dry run reads the reset marker once and never runs the reset machinery (Codex R3-04, R4-01): absent starts it;
+    // pending or unreadable takes the fail-closed path below (its one rollback route: the previous, owner-model image
+    // after the usual 300 s, else the trial's hardware deadline), and that image completes or repairs the reset.
+    // resumeFactoryReset and the PRG marker writers are not part of this image (candidate.py's ELF check).
+    const bool held = !ownerstore::trialMayStart();
+    if (held) Serial.println("[ota] dry run: a factory reset is pending or its storage unreadable; left to the previous image");
+    if (held) {
+#elif ORCON_NATIVE_PROBE
+    const bool unsettled = ownerstore::unsettledBoot();
+    if (!unsettled && ownerstore::resetPending()) { oledInit(); notice("Fabrieksreset", "bezig: niet", "uitschakelen", 120000); }
+    const bool canStart = unsettled ? ownerstore::trialMayStart() : ownerstore::resumeFactoryReset(ran);
+    if (unsettled && !canStart) Serial.println("[ota] trial: a factory reset is pending or its storage unreadable; left to the previous image");
+    if (!canStart) {
+#else
     if (ownerstore::resetPending()) { oledInit(); notice("Fabrieksreset", "bezig: niet", "uitschakelen", 120000); }
     if (!ownerstore::resumeFactoryReset(ran)) {
+#endif
         // The reset/ownership storage cannot be read, or a pending reset could not finish: fail closed, no
         // normal start. The PRG factory reset stays available (RST, then PRG 15 s, then confirm 5 s): it
         // rewrites that storage with a pending reset, so recovering never needs a computer.
@@ -1104,10 +1170,12 @@ void begin() {
             }
             const gesture::Action a = g_gesture.poll(digitalRead(PIN_PRG_BTN), millis());
             if (a == gesture::Action::FactoryReset && !settled) notice("Update onbevestigd:", "reset kan niet,", "RST = vorige versie", 8000);
+#if !ORCON_TRIAL_ONLY   // a dry run is never settled; the marker writer stays out of it (R4-01)
             else if (a == gesture::Action::FactoryReset) {
                 if (!ownerstore::forceResetMarker()) notice("Reset mislukt:", "opslag onleesbaar,", "probeer opnieuw", 8000);
                 else { notice("Fabrieksreset", "herstart en wist", "niet uitschakelen", 8000); delay(1500); ESP.restart(); }
             }
+#endif
             if (g_gesture.visible(millis())) { g_msgUntil = 0; oledDraw(); }   // the countdown and menu come first
             else if (!g_msgUntil || int32_t(millis() - g_msgUntil) >= 0) {
                 if (settled) notice("Opslag onleesbaar:", "RST, PRG 15 s vast", "= fabrieksreset", 60000);
@@ -1200,6 +1268,9 @@ void begin() {
 #if ORCON_UPDATE_CHECK
     updsvc::begin(server);              // official-release update check + one-click install (control image)
 #endif
+#if ORCON_NATIVE_PROBE
+    integration_probe::begin(server);
+#endif
     server.begin();
 
     oledDraw();
@@ -1222,6 +1293,7 @@ void wifiDiag(char* out, size_t n) {
              (unsigned)g_staReason.load(std::memory_order_relaxed),
              g_watchRestarted ? "true" : "false", restartBlock() ? restartBlock() : "none");
 }
+uint32_t    wifiOutages()  { return g_watch.outages(); }
 bool        maskIds()      { return g_maskIds; }
 void        restartSoon()  { scheduleReboot(1200); }
 bool        restartQueued() { return g_rebootArmed; }
@@ -1285,6 +1357,9 @@ void loop() {
     if (!g_apMode) ArduinoOTA.handle();
 #endif
     server.handleClient();
+#if ORCON_NATIVE_PROBE
+    integration_probe::loop();
+#endif
     oledTick();
     if (g_dirty || millis() - g_lastPub > 5000) publishState();
 }

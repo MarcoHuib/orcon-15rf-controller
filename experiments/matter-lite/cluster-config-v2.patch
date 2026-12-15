@@ -1,0 +1,35 @@
+--- a/components/esp_matter/zap_common/zap-generated/gen_config.h
++++ b/components/esp_matter/zap_common/zap-generated/gen_config.h
+@@ -56,5 +56,7 @@
+ #define ZCL_USING_CHLORODIBROMOMETHANE_CONCENTRATION_MEASUREMENT_CLUSTER_SERVER
+ #define ZCL_USING_CHLOROFORM_CONCENTRATION_MEASUREMENT_CLUSTER_SERVER
++#ifdef CONFIG_SUPPORT_COLOR_CONTROL_CLUSTER
+ #define ZCL_USING_COLOR_CONTROL_CLUSTER_SERVER              // used in scenes
++#endif
+ #define ZCL_USING_CONTENT_LAUNCH_CLUSTER_SERVER
+ #define ZCL_USING_COPPER_CONCENTRATION_MEASUREMENT_CLUSTER_SERVER
+@@ -120,5 +122,7 @@
+ #define ZCL_USING_PWM_CLUSTER_SERVER
+ #define ZCL_USING_RELATIVE_HUMIDITY_MEASUREMENT_CLUSTER_SERVER
++#ifdef CONFIG_SUPPORT_SCENES_CLUSTER
+ #define ZCL_USING_SCENES_MANAGEMENT_CLUSTER_SERVER
++#endif
+ #define ZCL_USING_SHADE_CONFIG_CLUSTER_SERVER
+ #define ZCL_USING_SODIUM_CONCENTRATION_MEASUREMENT_CLUSTER_SERVER
+@@ -155,10 +159,16 @@
+
+ #define MATTER_DM_PLUGIN_COLOR_CONTROL_SERVER_XY             // used in color control
++#ifdef CONFIG_SUPPORT_COLOR_CONTROL_CLUSTER
+ #define MATTER_DM_PLUGIN_COLOR_CONTROL_SERVER_TEMP           // used in color control
++#endif
++#ifdef CONFIG_SUPPORT_COLOR_CONTROL_CLUSTER
+ #define MATTER_DM_PLUGIN_COLOR_CONTROL_SERVER_HSV            // used in color control
++#endif
+
+ #define MATTER_DM_PLUGIN_GROUPS_SERVER                       // used in scenes, util
+
++#ifdef CONFIG_SUPPORT_SCENES_CLUSTER
+ #define MATTER_DM_PLUGIN_SCENES_MANAGEMENT                   // used in groups, level control, on off
++#endif
+
+ #define MATTER_DM_PLUGIN_IAS_ZONE_SERVER_ZONE_TYPE 541       // used in ias zone server

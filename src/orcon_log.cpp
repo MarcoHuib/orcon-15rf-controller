@@ -1,5 +1,6 @@
 // orcon_log.cpp — see orcon_log.h
 #include "orcon_log.h"
+#include "slow_ram.h"
 #include <Arduino.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,7 +14,7 @@ struct Entry {
     char     str[96];
 };
 
-static Entry  g_buf[CAP];
+static Entry  g_buf[CAP] ORCON_SLOW_BSS;
 static size_t g_head = 0;
 static size_t g_count = 0;
 static Seen   g_seen;

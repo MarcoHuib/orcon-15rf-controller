@@ -123,6 +123,8 @@ State withSentinel(State nvs, SentinelRead r, const Sentinel& s) {
     return r == SentinelRead::Unreadable || (r == SentinelRead::Ok && s.owned) ? State::Locked : State::New;
 }
 
+bool trialMayStart(ResetOps& o) { return o.marker() == Marker::Absent; }
+
 bool resume(ResetOps& o) {
     const Marker m = o.marker();
     if (m == Marker::Absent) return true;

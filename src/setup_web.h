@@ -19,6 +19,9 @@ bool busy();                                                       // read/pair 
 // JSON; then a logged-in session (with its CSRF token for a mutation). Sends the refusal itself.
 // Builds without the web login: always true (unchanged legacy behaviour).
 bool authorize(bool mutation, bool allowAp = false);
+#if ORCON_WEB_AUTH
+bool ownerWebReady();  // the login handler has a usable password record (loop task only)
+#endif
 // The shared JSON response buffer (3,072 B). Loop task only, and free again once the route has called send().
 char* responseBuffer(size_t& cap);
 bool uploadAuthorized();   // a multipart upload: own host, a logged-in session and its CSRF token (no reply)
@@ -26,6 +29,8 @@ bool uploadAuthorized();   // a multipart upload: own host, a logged-in session 
 // admission as the web page and Siri (HTTP-style status: 202 queued, 200 duplicate; else e names the refusal), and
 // the selected unit's own last reported mode (0xFF: unknown) plus whether an RF transaction is open.
 int matterControl(const char* key, const char*& e, uint32_t& waitMs);
+int homekitControl(const char* key, const char*& e, uint32_t& waitMs);   // the same, logged as HomeKit
+void cmdTotals(unsigned& commands, unsigned& refused);   // since boot, from the command log (0, 0 without one)
 uint8_t matterUnitMode(bool& txBusy);
 #if ORCON_WEB_CONTROL
 void consumeTxResults(uint32_t now); // before draining RX, so prompt bind replies are not lost

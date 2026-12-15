@@ -28,6 +28,22 @@ void liveFanJson(Out& o);              // CHIP stack lock held, owner's diagnost
 void fanCheckJson(Out& o);              // the fan endpoint's first look this boot (new endpoint, stale On/Off)
 // The root NodeLabel default, once and only while no label is stored (CHIP task, stack locked; at kServerReady)
 const char* applyDefaultNodeLabel();
+// Live CHIP counts for the native probe's memory diagnostics (orcon_matter_counters.cpp). Any task; never waits for
+// the CHIP stack lock: false when CHIP is busy or not up yet (the caller keeps its last reading).
+struct ChipCounters { uint8_t fabrics, subscriptions, reads, caseActive, caseEstablishing, caseOther, pase; };
+bool chipCounters(ChipCounters& c);
+// The subscriptions persisted for CHIP to resume after a restart: how many keys exist and their total size, nothing
+// decoded (CHIP's own iterator deletes an entry it fails to load, even on low memory). Read at kServerReady and again on
+// request (refreshResumeInfo: any task, schedules the read on the CHIP task, at most every 10 s).
+struct ResumeInfo { uint8_t stored; uint16_t bytes; uint32_t readMs; };
+bool resumeInfo(ResumeInfo& r);   // false before the first read
+void refreshResumeInfo();
+// Event sink of the same diagnostics (nullptr: off, nothing registered). Called in the CHIP task. kind 1: a secure
+// session came up (arg: 1 PASE, 2 CASE; both roles, also the device's own CASE for subscription resumption), 2: a
+// subscription established or resumed (arg: active subscriptions now), 3: one terminated, 4: kServerReady.
+using DiagSink = void (*)(uint8_t kind, uint8_t arg, uint8_t fabric);
+void setDiagSink(DiagSink sink);                                     // before esp_matter::start()
+void diagChipEvent(const chip::DeviceLayer::ChipDeviceEvent* e);    // from onChipEvent
 #if CONFIG_ORCON_PROBE_CONTROL
 void probeStarting();                   // QEMU probe only: begin()'s Matter state steps (orcon_matter.cpp)
 void probeHandedOver();

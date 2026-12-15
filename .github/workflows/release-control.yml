@@ -46,6 +46,11 @@ on:
         required: false
         type: string
         default: ''
+      expected_tag:
+        description: 'Verwachte tag (optioneel, stopt de build als de versievolgorde afwijkt)'
+        required: false
+        type: string
+        default: ''
       notes:
         description: 'Korte releasenotes voor de controller (optioneel, maximaal 400 bytes)'
         required: false
@@ -135,8 +140,9 @@ jobs:
           NEWEST: ${{ needs.history.outputs.newest }}
           BETAS: ${{ needs.history.outputs.betas }}
           CANDIDATE_FROM: ${{ inputs.candidate_from }}
+          EXPECTED_TAG: ${{ inputs.expected_tag }}
         run: |
-          python3 -I tools/release_ci.py next --newest "$NEWEST" --channel "$CHANNEL" --betas="$BETAS" --candidate-from="$CANDIDATE_FROM" --notes="$NOTES" -- "$RELEASE_TYPE" >> "$GITHUB_OUTPUT"
+          python3 -I tools/release_ci.py next --newest "$NEWEST" --channel "$CHANNEL" --betas="$BETAS" --candidate-from="$CANDIDATE_FROM" --expected-tag="$EXPECTED_TAG" --notes="$NOTES" -- "$RELEASE_TYPE" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build and test
@@ -200,11 +206,10 @@ jobs:
           NUMBER: ${{ needs.prepare.outputs.number }}
           PRE: ${{ needs.prepare.outputs.pre }}
           SHA: ${{ github.sha }}
+          CANDIDATE_FROM: ${{ inputs.candidate_from }}
         run: |
           if [ "$PRE" -gt 0 ]; then
-            bash tools/fetch_idf_deps.sh
-            bash tools/build_idf.sh --release "$NUMBER" --pre "$PRE"
-            bash tools/release_matter_check.sh "$NUMBER" "$PRE" "$SHA"
+            bash tools/build_release_matter.sh "$NUMBER" "$PRE" "$SHA" "$CANDIDATE_FROM"
           fi
       - name: Check the image and prepare the signing input
         id: check
@@ -373,6 +378,8 @@ jobs:
           NUMBER: ${{ needs.prepare.outputs.number }}
           PRE: ${{ needs.prepare.outputs.pre }}
           SHA: ${{ github.sha }}
+          RANK: ${{ needs.prepare.outputs.rank }}
+          EXPECTED_TAG: ${{ inputs.expected_tag }}
         run: |
           {
             git ls-remote --tags "https://github.com/${REPO}.git" | cut -f2 | sed -n 's#^refs/tags/##p' | sed 's/\^{}$//'
@@ -389,6 +396,11 @@ jobs:
             fi
           fi
           top="$(awk '/^v?(0|[1-9][0-9]?[0-9]?)[.](0|[1-9][0-9]?[0-9]?)[.](0|[1-9][0-9]?[0-9]?)(-beta[.][1-9][0-9]?)?$/ { t = $0; sub(/^v/, "", t); split(t, a, "-beta."); split(a[1], p, "."); r = (p[1] * 1000000 + p[2] * 1000 + p[3]) * 100 + (a[2] == "" ? 100 : a[2]); if (r > m) m = r } END { print m + 0 }' "$RUNNER_TEMP/tags.txt")"
+          if [ -n "$EXPECTED_TAG" ]; then
+            if [ "$top" -ge "$RANK" ]; then
+              echo "::error::$TAG would not advance the beta channel"; exit 1
+            fi
+          fi
           echo "top=$top" >> "$GITHUB_OUTPUT"
           gh api -X POST "repos/${REPO}/git/refs" -f "ref=refs/tags/${TAG}" -f "sha=${SHA}" > /dev/null
       - name: Draft release, check its files, then publish (a beta as a pre-release, never "latest")
@@ -420,11 +432,14 @@ jobs:
           cd publish
           if [ "$RANK" -gt "$TOP" ]; then
             if ! gh release view channel-beta --repo "$REPO" > /dev/null 2>&1; then
-              gh release create channel-beta --repo "$REPO" --prerelease --target "$SHA" --title "Beta-kanaal (update-index)" --notes "De update-index van het beta-kanaal. De firmware staat in de releases zelf."
+              gh release create channel-beta --repo "$REPO" --prerelease --latest=false --target "$SHA" --title "Beta-kanaal (update-index)" --notes "De update-index van het beta-kanaal. De firmware staat in de releases zelf."
             fi
+            mkdir -p "$RUNNER_TEMP/channel-check"
             for f in orcon-update.json orcon-update-matter.json; do
               if [ -f "$f" ]; then
                 gh release upload channel-beta --repo "$REPO" --clobber -- "$f"
+                gh release download channel-beta --repo "$REPO" --pattern "$f" --dir "$RUNNER_TEMP/channel-check"
+                cmp -- "$f" "$RUNNER_TEMP/channel-check/$f"
               fi
             done
           fi

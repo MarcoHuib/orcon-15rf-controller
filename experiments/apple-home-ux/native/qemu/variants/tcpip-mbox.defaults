@@ -1,0 +1,4 @@
+# Memory candidate M4 (measured on top of M3): at most 16 instead of 32 received packets wait for lwIP's
+# tcpip task. Each waiting packet holds an RX buffer (1.5 KB), so this bounds the burst behind the heap
+# minimum; on overflow a frame is dropped and TCP or Matter's MRP retransmits it.
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16

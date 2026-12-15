@@ -63,10 +63,10 @@ struct RegionCheck {
     uint8_t defined[32] = {}, used[32] = {};   // namespace indexes: defined with a Matter name / used by an entry
     char foreign[16] = "";                     // the first foreign namespace name, for the log
 
-    void addPage(const uint8_t* p, Crc32Fn crc) {
+    void addPage(const uint8_t* p, Crc32Fn crc, bool (*allowed)(const char*) = matterNamespace) {
         const PageKind k = classifyPage(p, crc);
         ++(k == PageKind::Erased ? erased : k == PageKind::Nvs ? nvs : k == PageKind::HeaderOnly ? headerOnly : unknown);
-        if (k == PageKind::Nvs) readEntries(p, crc);
+        if (k == PageKind::Nvs) readEntries(p, crc, allowed);
     }
     uint16_t orphans() const {   // entries in a namespace no Matter definition names
         uint16_t n = 0;
@@ -82,7 +82,7 @@ struct RegionCheck {
 private:
     // Entry state bitmap at 32..63 (2 bits per entry: 3 empty, 2 written, 0 erased); entries at 64 + 32 * i:
     // ns, type, span, chunk index, CRC-32 (of bytes 0..3 and 8..31), key[16], data[8] (nvs_types.hpp Item).
-    void readEntries(const uint8_t* p, Crc32Fn crc) {
+    void readEntries(const uint8_t* p, Crc32Fn crc, bool (*allowed)(const char*)) {
         for (size_t i = 0; i < kNvsEntries;) {
             const uint8_t* e = p + 64 + 32 * i;
             if (((p[32 + i / 4] >> ((i % 4) * 2)) & 3) != 2) { ++i; continue; }
@@ -93,7 +93,7 @@ private:
                 char name[17];
                 memcpy(name, e + 8, 16);
                 name[16] = 0;
-                if (matterNamespace(name)) { defined[e[24] / 8] |= uint8_t(1u << (e[24] % 8)); ++matterNs; }
+                if (allowed(name)) { defined[e[24] / 8] |= uint8_t(1u << (e[24] % 8)); ++matterNs; }
                 else if (!foreignNs++) memcpy(foreign, name, sizeof foreign - 1);
             } else if (e[0] != 0) {
                 used[e[0] / 8] |= uint8_t(1u << (e[0] % 8));

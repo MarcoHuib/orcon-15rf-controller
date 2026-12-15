@@ -360,7 +360,7 @@ void handleActivate() {
     if (trialBoot()) { reply(409, "trial-boot"); return; }   // the restart would undo the update being tried
     if (net::restartQueued() || ota::writerBusy()) { reply(409, "restart-pending"); return; }
     g_activation = 1;
-    if (xTaskCreatePinnedToCore(activationTask, "mtr_id", 10240, replace ? &g_activation : nullptr, 1, nullptr, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(activationTask, "mtr_id", 10240, replace ? &g_activation : nullptr, 1, nullptr, portNUM_PROCESSORS - 1) != pdPASS) {
         g_activation = 2;
         reply(500, "activation-failed");
         return;

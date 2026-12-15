@@ -1,0 +1,12 @@
+# Combined memory (RUNTIME-HARDENING.md, M2): no 20 ms heap monitor. It is a spare-board diagnostics feature
+# (Kconfig default n); config/diagnostics.defaults enables it for Matter builds. The telemetry task keeps its
+# [mem] line and GET /api/mem on a 3 KB stack, and the owner status route keeps heap, minimum, largest block
+# and stacks. Applied after config/diagnostics.defaults, for the Combined profile and its QEMU fixture only.
+# CONFIG_ORCON_MATTER_HEAPMON is not set
+# Combined memory (RUNTIME-HARDENING-2.md, chapter 3, M3): one mDNS responder. CHIP publishes through the ESP-IDF
+# responder that Orcon and HAP use, instead of a second minimal responder; orcon15rf.local stays resolvable as a
+# delegated hostname (orcon_hap/mdns_host.cpp). Measured +4.2 KB at rest and +5.2 KB on the minimum (2 x 300 s).
+CONFIG_USE_MINIMAL_MDNS=n
+# Owner decision 2026-12-05 (RUNTIME-HARDENING-2.md, chapter 4): CHIP's hourly operational-hours NVS write runs in the
+# FreeRTOS timer task and left 480 B of 2048 B. 2560 B adds a 512 B margin until the Heltec's own value is known.
+CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=2560

@@ -151,11 +151,11 @@ finally:
 # ESP-IDF images (ota-install --image, docs/MATTER.md): an intact ESP32 app image of tools/build_idf.sh, built from the
 # worktree's clean HEAD; anything else is refused before a key or a password is used.
 import contextlib, io
-def idf_bin(ver, commit, chip=b'\0\0', hashed=True, matter=False):
+def idf_bin(ver, commit, chip=b'\0\0', hashed=True, matter=False, extra=b''):
     body = bytearray(b'\xe9\x03\x02\x20' + bytes(28))   # header, extended header (chip id at 12, hash flag at 23), segment
     body[12:14] = chip; body[23] = 1 if hashed else 0
     body += bytes.fromhex('3254cdab') + bytes(12) + ver.encode().ljust(32, b'\0') + b'orcon_15rf'.ljust(32, b'\0')
-    body += b'fw=' + commit.encode() + bytes(400) + (orcon.MATTER_MARKER if matter else b'')
+    body += b'fw=' + commit.encode() + bytes(400) + (orcon.MATTER_MARKER if matter else b'') + extra
     return bytes(body) + hashlib.sha256(body).digest()
 with tempfile.TemporaryDirectory() as d:
     d = Path(d)
@@ -178,6 +178,20 @@ with tempfile.TemporaryDirectory() as d:
     img.write_bytes(idf_bin(f'idf5-dev-{head[:7]}', head))
     check(orcon.idf_image(img, d)[0] == head, 'ESP-IDF image without Matter: accepted')
     refused(idf_bin(f'matter-dev-{head[:7]}-dirty', head), 'ESP-IDF image: a build with uncommitted changes is refused')
+    rx = b'SX1276 direct RX (TX disabled)\0RX-ONLY TEST FIRMWARE: no transmit\0'
+    img.write_bytes(idf_bin(f'matter-dev-{head[:7]}-native-probe', head, matter=True, extra=rx))
+    check(orcon.idf_image(img, d)[2] == orcon.RX_ENV, 'native probe with the receiver banner and no transmit code: rx-only (also with Matter)')
+    m = json.loads(orcon.build_manifest('02:00:00:00:00:01', orcon.RX_ENV, head, img, 'b' * 32))
+    check(m['v'] == 1 and m['variant'] == 'rx-only' and m['allow_tx'] is False and m['nonce'] == 'b' * 32,
+          'native probe manifest: board-bound (MAC, one-time nonce), rx-only, never allow_tx')
+    orcon.rf_gate(orcon.RX_ENV, ''); check(True, 'rx-only needs no transmit phrase')
+    for tx in (b'txpoc packet TX (CONTROL: ', b'RF TEST: max ', b'tx-poc-dryrun'):
+        refused(idf_bin(f'matter-dev-{head[:7]}-native-probe', head, extra=rx + tx), f'native probe with {tx.decode().strip()}: refused')
+    refused(idf_bin(f'matter-dev-{head[:7]}-native-probe', head, extra=b'SX1276 direct RX (TX disabled)'),
+            'native probe without the receiver banner: refused')
+    (d / 'experiments').mkdir(); (d / 'experiments' / 'x.cpp').write_text('int x;\n')
+    refused(idf_bin(f'matter-dev-{head[:7]}-native-probe', head, extra=rx), 'native probe with uncommitted experiments/: refused')
+    (d / 'experiments' / 'x.cpp').unlink(); (d / 'experiments').rmdir()
     refused(idf_bin('matter-dev-0000000', head), 'ESP-IDF image: a build of another commit is refused')
     refused(idf_bin(f'matter-dev-{head[:7]}', 'f' * 40), 'ESP-IDF image: without its commit (the board would refuse it) is refused')
     bad = bytearray(idf_bin(f'matter-dev-{head[:7]}', head)); bad[100] ^= 1
@@ -230,6 +244,14 @@ with tempfile.TemporaryDirectory() as d:
     try:
         with contextlib.redirect_stdout(io.StringIO()): orcon.cmd_ota_install(argparse.Namespace(**{**args, 'yes': False, 'dry_run': True}))
         check(sent == [], 'ota-install --image --dry-run without --host: nothing on the network, no --yes needed')
+        img.write_bytes(idf_bin(f'matter-dev-{head[:7]}-native-probe', head, matter=True,
+                                extra=b'SX1276 direct RX (TX disabled)\0RX-ONLY TEST FIRMWARE: no transmit\0')); out = io.StringIO()
+        with contextlib.redirect_stdout(out): orcon.cmd_ota_install(argparse.Namespace(**{**args, 'dry_run': True, 'tx_ack': ''}))
+        check('"variant":"rx-only"' in out.getvalue() and '"allow_tx":false' in out.getvalue() and sent == [],
+              'ota-install --image: an rx-only native probe needs no transmit phrase (dry run, nothing sent)')
+        img.write_bytes(idf_bin(f'matter-dev-{head[:7]}', head, matter=True))
+        try: orcon.cmd_ota_install(argparse.Namespace(**{**args, 'dry_run': True, 'tx_ack': ''})); check(False, 'control-matter image without the phrase')
+        except SystemExit: check(sent == [], 'ota-install --image: a control-matter image still needs the phrase, also in a dry run')
     finally: orcon.http = saved_http
 # backup-check: the board against an NVS dump; the output names fields, never values
 import zlib

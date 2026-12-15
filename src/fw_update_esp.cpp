@@ -6,6 +6,7 @@
 // a TLS handshake or a slow download never blocks the web page or RF reception. The worker never touches the RF
 // console or the web server: it reports through g_st (under g_mux), and tick() logs and restarts in the loop task.
 #include "config.h"
+#include "slow_ram.h"
 #if ORCON_UPDATE_CHECK
 #include "fw_update_esp.h"
 #include "fw_update.h"
@@ -30,6 +31,9 @@
 #include <esp_system.h>      // esp_reset_reason()
 #include <new>
 #include <atomic>
+#if ORCON_NATIVE_PROBE
+#include "integrations.h"
+#endif
 
 namespace updsvc {
 
@@ -50,7 +54,7 @@ struct Status {
 };
 static portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 static Status g_st;
-static fwup::Offer g_offer;               // the release of the last successful check (found != None)
+static fwup::Offer g_offer ORCON_SLOW_BSS;               // the release of the last successful check (found != None)
 // Shared with the worker task: sequentially consistent atomics (Codex r4).
 static std::atomic<bool> g_running{false};    // a worker task exists
 static std::atomic<bool> g_finished{false};   // the worker finished a job; tick() reports it
@@ -61,6 +65,11 @@ static WebServer* g_s = nullptr;
 static bool g_beta = false;   // the owner's beta channel (NVS "orcon"/"beta", read in begin(); loop task)
 static uint32_t g_lastStart = 0;
 static bool g_started = false, g_restartSent = false;
+#if ORCON_NATIVE_PROBE
+// Cancel only between I/O operations. Once a slot is verified and selected,
+// the normal A/B restart wins. Never stop a task inside a flash operation.
+static std::atomic<bool> g_cancelled{false};
+#endif
 
 // Matter builds: no automatic GitHub check next to Matter until its TLS peak fits with the agreed 20 KB reserve.
 // In the firmware, not a setting: no install, restart or NVS state can turn it back on. "Controleer op updates" (via
@@ -105,6 +114,10 @@ bool updateBoot() {   // loop task (orcon_matter::begin() asks before Matter wou
     }
     return g_updateBoot == 1;
 }
+#if ORCON_NATIVE_PROBE
+bool maintenanceRequired() { return !updateBoot() && integration_probe::integrationsConfigured(); }
+bool maintenanceCancelled() { return g_cancelled; }
+#endif
 struct TlsTransport : fwup::Transport {
 #if ORCON_MATTER
     rootscb::Client c;
@@ -116,6 +129,9 @@ struct TlsTransport : fwup::Transport {
     const char* err = "connect-failed";
     bool connect(const char* host, uint32_t ms) override {
         c.stop();
+#if ORCON_NATIVE_PROBE
+        if (g_cancelled) { err = "cancelled"; return false; }
+#endif
         if (!net::wifiConnected()) { err = "no-network"; return false; }
         if (const char* e = roomForTls()) { err = e; return false; }   // again before each of the three handshakes
         const uint32_t t0 = millis();
@@ -137,6 +153,9 @@ struct TlsTransport : fwup::Transport {
     }
     bool write(const char* d, size_t n) override {
         while (n) {
+#if ORCON_NATIVE_PROBE
+            if (g_cancelled) return false;
+#endif
             const size_t k = c.write((const uint8_t*)d, n);
             if (!k || k > n) return false;
             d += k; n -= k;
@@ -150,6 +169,9 @@ struct TlsTransport : fwup::Transport {
         if (millis() - lastYield >= 100) { vTaskDelay(1); lastYield = millis(); sampleHeap(); }
         const uint32_t t0 = millis();
         for (;;) {
+#if ORCON_NATIVE_PROBE
+            if (g_cancelled) return -2;
+#endif
             const int a = c.available();
             if (a > 0) { const int k = c.read(b, n < size_t(a) ? n : size_t(a)); return k > 0 ? k : -2; }
             if (a < 0 || !c.connected()) return 0;
@@ -186,13 +208,22 @@ static void worker(void* arg) {
             const fwup::Own own = {ORCON_RELEASE_VERSION, kOwnVariant, kOwnEnv, ota::updateSlotSize(), ORCON_RELEASE_PRE, c->beta};
             fwup::Found f = fwup::Found::None;
             const char* e = fwup::check(t, ota::verifySignature, clockMs, lim, own, c->offer, f, (char*)c->io, sizeof(c->io), c->u, c->h);
+#if ORCON_NATIVE_PROBE
+            if (g_cancelled) e = "cancelled";
+#endif
             sampleHeap();
             LOCKED(g_st.found = e ? fwup::Found::None : f; if (!e && f != fwup::Found::None) g_offer = c->offer;
                    g_st.err = e ? e : ""; g_st.phase = e ? Phase::Failed : Phase::Idle; g_st.checked = true; g_st.checkedAt = millis());
         } else {
             const char* e = fwup::install(t, ota::releaseSink(), clockMs, lim, c->offer, progress, c->io, sizeof(c->io), c->u, c->h);
+#if ORCON_NATIVE_PROBE
+            if (e && g_cancelled) e = "cancelled";
+#endif
             ota::endDownload();
             LOCKED(g_st.err = e ? e : ""; g_st.phase = e ? Phase::Failed : Phase::Written);
+#if ORCON_NATIVE_PROBE
+            if (e) LOCKED(g_st.checkedAt = millis());
+#endif
             if (!e) { g_writtenAt = millis(); g_restart = true; }   // before g_running drops: never a gap for an RF command
         }
         t.stop();
@@ -207,6 +238,9 @@ static void worker(void* arg) {
 
 // Starts a job, or says why not. Loop task only (routes and tick).
 static const char* startJob(Job j, bool automatic, uint32_t want = 0, const char* commit = "") {
+#if ORCON_NATIVE_PROBE
+    if (g_cancelled || maintenanceRequired()) return g_cancelled ? "cancelled" : "maintenance-required";
+#endif
     if (g_restart || net::restartQueued()) return "restart-pending";
     if (g_running) return "update-busy";
     if (ota::pendingVerify()) return "confirm-running-image-first";
@@ -330,12 +364,28 @@ static void handleUpdateRestart() {
         !fwup::memoryOk(free8(), heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
         g_running.load(), g_restart.load() || net::restartQueued(), ota::pendingVerify(),
         orcon_fwup_defer && orcon_fwup_defer(), setupweb::busy()};
+#if ORCON_NATIVE_PROBE
+    if (const char* e = fwup::combinedMaintenanceRefusal(updateBoot(), a)) { fail(409, e); return; }
+#else
     if (const char* e = fwup::updateBootRefusal(a)) { fail(409, e); return; }
+#endif
     g_ubFlag.magic = UB_MAGIC; g_ubFlag.check = ~UB_MAGIC;
     setupweb::note(rfcon::INFO, "update: herstart zonder Matter voor de updatecontrole (op verzoek van de eigenaar)");
     reply(202, "{\"restart\":\"update-check\"}");
     net::restartSoon();
 }
+
+#if ORCON_NATIVE_PROBE
+static void handleMaintenanceCancel() {
+    if (!setupweb::authorize(true)) return;
+    if (g_s->arg("plain") != "{}") { fail(400, "bad-json"); return; }
+    if (!updateBoot() || g_restart || (ota::writerBusy() && !(g_running && g_install))) {
+        fail(409, "update-busy"); return;
+    }
+    g_cancelled = true;
+    reply(202, "{\"returning_to_normal\":true}");
+}
+#endif
 
 // POST /api/update/channel {"beta":true|false}: the owner's "Bèta-updates ontvangen". Switching drops the last
 // offer, so an install always follows a check on the channel now chosen. Back to stable never installs an older
@@ -365,6 +415,9 @@ void begin(WebServer& s) {
     g_s = &s;
     { Preferences p; if (p.begin("orcon", true)) { g_beta = p.getBool("beta", false); p.end(); } }   // absent: stable
     s.on("/api/update/restart", HTTP_POST, handleUpdateRestart);
+#if ORCON_NATIVE_PROBE
+    s.on("/api/update/cancel", HTTP_POST, handleMaintenanceCancel);
+#endif
     s.on("/api/update/channel", HTTP_POST, handleChannel);
     s.on("/api/update",         HTTP_GET,  handleStatus);
     s.on("/api/update/check",   HTTP_POST, handleCheck);
@@ -397,10 +450,31 @@ void tick(uint32_t now) {
         return;
     }
     if (updateBoot()) {   // Matter is off this boot only, for the owner's check; then back to the normal start
-        if (!g_started && net::wifiConnected()) { g_started = true; g_lastStart = now; startJob(Job::Check, false); }
+        if (!g_started && net::wifiConnected()) {
+            g_started = true;
+            g_lastStart = now;
+            const char* error = startJob(Job::Check, false);
+#if ORCON_NATIVE_PROBE
+            if (error) {
+                LOCKED(g_st.checked = true; g_st.checkedAt = now; g_st.err = error; g_st.phase = Phase::Failed);
+            }
+#else
+            (void)error;
+#endif
+        }
         bool checked = false, newer = false; uint32_t at = 0;
         LOCKED(checked = g_st.checked; newer = g_st.found == fwup::Found::Newer; at = g_st.checkedAt);
-        if (!g_restartSent && fwup::updateBootDone(now, checked, newer, at, g_running.load() || net::restartQueued() || busy() || setupweb::busy())) {
+        bool cancelled = false;
+#if ORCON_NATIVE_PROBE
+        cancelled = g_cancelled;
+        // A failed download has already aborted its inactive-slot writer.
+        // Leave the result visible briefly before restoring the integrations.
+        LOCKED(if (g_st.job == Job::Install && g_st.phase == Phase::Failed) {
+            newer = false;
+        });
+#endif
+        if (!g_restartSent && fwup::updateBootDone(now, checked, newer, at,
+                g_running.load() || net::restartQueued() || busy() || setupweb::busy(), cancelled)) {
             g_restartSent = true;
             setupweb::note(rfcon::INFO, "update: terug naar de normale start met Matter");
             net::restartSoon();

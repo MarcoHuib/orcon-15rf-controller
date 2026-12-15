@@ -268,3 +268,30 @@ De workflow controleert deze niet. Ze blijven gelden voor een release die ook vo
 - een aparte releasesleutel ([RELEASESLEUTEL.md](RELEASESLEUTEL.md)).
 
 Voor een release voor je eigen controller zijn ze geen technische voorwaarde.
+
+## Overgang van bèta 2 naar v1.1.0-beta.3
+
+De ondertekende bèta 2 is eerder als Actions-artefact verspreid. De versieplanner telt deze daarom mee,
+ook zonder GitHub-tag. De workflow **Release control firmware (Heltec V2)** behoudt de beschermde
+ondertekenomgeving `orcon-production-release`. De stabiele build houdt dezelfde `control`-variant. De
+Matter-variant voor bèta bouwt met native HomeKit, Matter Lite, begrensde pools en de diagnose-export.
+
+1. Merge de beoordeelde PR naar `main`. Gebruik daarna `release_type=minor`, `channel=beta` en
+   `expected_tag=v1.1.0-beta.3` in `release-control.yml`.
+2. Vul voor het veiligheidsproefuur eerst `candidate_from=v1.1.0-beta.2` in. Het ondertekende Actions-
+   artefact bevat de tijdelijke Matter-validatie. Het publish-job blijft uit. Na toestemming installeert
+   de eigenaar alleen de `control-matter`-bundel uit de verificatie-uitvoer via de bestaande wifi-webinterface.
+   Controleer eigenaarstoegang, beide bestaande Apple Woning-bedieningen, één RF-opdracht per bediening,
+   geheugen en de diagnose-export. Controleer automatische terugkeer na 60 minuten en behoud van
+   instellingen en koppelingen. Gebruik de bestaande koppelingen tijdens het proefuur.
+3. Laat `candidate_from` leeg voor de openbare productie-release. Doe dit na het geslaagde proefuur en
+   toestemming voor publicatie. De workflow valideert de gekozen versie opnieuw voordat hij een tag maakt.
+4. Controleer na de run dat `v1.1.0-beta.3` een GitHub pre-release is en dat `Latest` nog naar de stabiele
+   release wijst. Controleer op `channel-beta` beide indexen en de bijbehorende ondertekende bundels. Een
+   controller met het bètakanaal aan ziet de juiste variant als update via **Systeem > Firmware**.
+
+Recovery-bèta 4 is een afzonderlijk herstelbeeld uit de bèta-2-bron. De private Actions-build bereidt het
+ongetekend voor. Het blijft buiten de openbare release en het automatische updatekanaal. De definitieve
+handtekeningcontrole en eventueel herstel volgen alleen bij afzonderlijke autorisatie. De versieplanner
+reserveert v1.1.0-beta.4 voor herstel zodra bèta 3 in gebruik is. De volgende openbare bèta van v1.1.0
+is daardoor minimaal bèta 5.

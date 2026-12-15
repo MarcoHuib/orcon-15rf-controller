@@ -1,0 +1,4 @@
+# QEMU fixture only (Codex R1-09): the bridge model of the firmware (root, aggregator, bridged node + fan on endpoint 2)
+# instead of the fixture's native fan on endpoint 1. The firmware variants have it already (idf/config/matter.defaults).
+# Run the tests with ORCON_FAN_ENDPOINT=2.
+CONFIG_ORCON_MATTER_BRIDGE=y

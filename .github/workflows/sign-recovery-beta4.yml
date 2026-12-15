@@ -1,0 +1,43 @@
+name: Sign private recovery beta 4
+on:
+  workflow_dispatch:
+    inputs:
+      recipient_cert:
+        description: Base64-encoded public recipient certificate
+        required: true
+        type: string
+permissions: {}
+jobs:
+  sign:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'MarcoHuib/orcon-15rf-controller'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: orcon-production-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm the source and main branch
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SHA: ${{ github.sha }}
+        run: |
+          head="$(git ls-remote "https://github.com/${REPO}.git" "refs/heads/${DEFAULT_BRANCH}" | cut -f1)"
+          python3 -I tools/release_ci.py source --repo "$REPO" --ref "$REF" --event "$EVENT" --default-branch "$DEFAULT_BRANCH" --sha "$SHA" --head "$head"
+      - name: Sign the verified manifest and encrypt the result
+        env:
+          RECIPIENT_CERT: ${{ inputs.recipient_cert }}
+          ORCON_OTA_SIGNING_KEY: ${{ secrets.ORCON_OTA_SIGNING_KEY }}
+        run: python3 -I tools/release_recovery_beta4.py "$RUNNER_TEMP/recovery-beta4.cms"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: recovery-beta4-encrypted
+          path: ${{ runner.temp }}/recovery-beta4.cms
+          if-no-files-found: error
+          retention-days: 3

@@ -1,0 +1,8 @@
+# Matter Lite (from research/codex-matter-lite, CODEX-MATTER-LITE.md chapter 6: sdk-clusters-v2 + types).
+# Needs experiments/matter-lite/cluster-config-v2.patch on esp-matter: it ties the Color Control and Scenes macros of
+# gen_config.h to these two options. No endpoint carries Color Control or Scenes; the On/Off, Level Control and Color
+# Control scene handlers and ColorControlServer leave the image. Groups and Group Key Management stay.
+CONFIG_SUPPORT_COLOR_CONTROL_CLUSTER=n
+CONFIG_SUPPORT_SCENES_CLUSTER=n
+# Device types per endpoint: the bridged fan endpoint has two (Bridged Node 0x0013 + Fan 0x002B), the others one.
+CONFIG_ESP_MATTER_MAX_DEVICE_TYPE_COUNT=2
